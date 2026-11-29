@@ -25,6 +25,18 @@ internal partial class MainForm : Form
     private ToolStripMenuItem _deleteShortcutMenuItem = null!;
     private ToolStripMenuItem _propertiesMenuItem = null!;
     private ToolStripMenuItem _makeVisibleMenuItem = null!;
+    private Button _retryPresentationButton = null!;
+    private IReadOnlyList<ShortcutListPresentationRow> _sourceRows = [];
+    private ShortcutListViewSnapshot _currentView = new([], 0, 0, 0, 0);
+    private CancellationTokenSource? _presentationRefreshCancellation;
+    private long _presentationGeneration;
+    private bool _sourceRowsDirty = true;
+    private bool _hasSuccessfulPresentation;
+    private bool _stateLoaded;
+    private bool _isPreparingPresentation;
+    private Guid? _pendingShortcutSelection;
+    private string? _presentationFailure;
+    private string? _unavailableMessage;
     private bool _isUpdatingView;
     private bool _isBusy;
     private bool _canManage;
@@ -76,7 +88,23 @@ internal partial class MainForm : Form
         issuesToggleButton.Text = AppStrings.IssuesCountFormat(0);
         statusLabel.Text = AppStrings.Loading;
         selectedItemLabel.Text = AppStrings.SelectShortcutForActions;
-        emptyStateLabel.Text = AppStrings.NoShortcuts;
+        emptyStateLabel.Text = AppStrings.Loading;
+        emptyStateLabel.Visible = true;
+        nameColumn.DataPropertyName = nameof(ShortcutListPresentationRow.DisplayName);
+        locationColumn.DataPropertyName = nameof(ShortcutListPresentationRow.Location);
+        statusColumn.DataPropertyName = nameof(ShortcutListPresentationRow.Status);
+        entriesGrid.AutoGenerateColumns = false;
+        entriesGrid.CellFormatting += EntriesGrid_CellFormatting;
+
+        _retryPresentationButton = new Button
+        {
+            AutoSize = true,
+            Name = "retryPresentationButton",
+            Text = AppStrings.RetryLoading,
+            Visible = false,
+        };
+        _retryPresentationButton.Click += (_, _) => RefreshView();
+        actionPanel.Controls.Add(_retryPresentationButton);
 
         scanButton.Click += async (_, _) => await ScanNowAsync();
         aboutButton.Click += (_, _) => ShowAboutDialog();
@@ -114,7 +142,7 @@ internal partial class MainForm : Form
         _controller.StateChanged += OnControllerStateChanged;
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
         ApplyTheme();
-        RefreshView();
+        UpdateCommandAvailability();
     }
 
     private void InitializeShortcutActions()
@@ -154,7 +182,7 @@ internal partial class MainForm : Form
 
     private void ShowActivityHistory()
     {
-        using ActivityHistoryForm dialog = new(_controller.ActivityHistory, _controller.State.Shortcuts);
+        using ActivityHistoryForm dialog = new(_controller);
         dialog.Icon = Icon;
         dialog.ShowDialog(this);
     }
@@ -241,13 +269,16 @@ internal partial class MainForm : Form
             showFailureDialog: true);
     }
 
-    public bool CanScanNow => _canManage && !_isBusy;
+    public bool CanScanNow => _canManage && !_isBusy && !_isPreparingPresentation;
 
     public bool CanOpenRecoveryFolder => _canManage;
 
     public bool CanChangeStartupPreferences => _canManage && !_isBusy;
 
-    public bool CanAddDesktopShortcut => _canManage && !_isBusy && _controller.CanAddDesktopShortcut;
+    public bool CanAddDesktopShortcut => _canManage
+        && !_isBusy
+        && !_isPreparingPresentation
+        && _controller.CanAddDesktopShortcut;
 
     public Task ScanNowAsync()
     {
@@ -316,12 +347,23 @@ internal partial class MainForm : Form
     public void SetUnavailable(string message)
     {
         _canManage = false;
+        _unavailableMessage = message;
         SetRuntimeWarning("initialization", message);
         UpdateCommandAvailability();
+        RefreshView();
+    }
+
+    public void SetStateLoaded()
+    {
+        _stateLoaded = true;
+        _sourceRowsDirty = true;
+        RefreshView();
     }
 
     public void SetReady()
     {
+        _stateLoaded = true;
+        _unavailableMessage = null;
         _canManage = true;
         RefreshView();
     }
@@ -355,12 +397,10 @@ internal partial class MainForm : Form
             return;
         }
 
-        DataGridViewRow? row = entriesGrid.Rows
-            .Cast<DataGridViewRow>()
-            .FirstOrDefault(candidate => candidate.Tag is ShortcutListPresentationRow item
-                && item.Entry.Shortcut?.Id == id);
-        if (row is null)
+        int rowIndex = FindVisibleShortcut(id);
+        if (rowIndex < 0)
         {
+            _pendingShortcutSelection = id;
             _isUpdatingView = true;
             try
             {
@@ -374,21 +414,12 @@ internal partial class MainForm : Form
 
             _presentation.SetFilter(ShortcutListFilter.All);
             _presentation.SetSearchText(string.Empty);
-            UpdateFilterLabels();
             UpdateFilterButtonColors();
             RefreshGrid(selectedKey: null);
-            row = entriesGrid.Rows
-                .Cast<DataGridViewRow>()
-                .FirstOrDefault(candidate => candidate.Tag is ShortcutListPresentationRow item
-                    && item.Entry.Shortcut?.Id == id);
+            return;
         }
 
-        if (row is not null)
-        {
-            row.Selected = true;
-            entriesGrid.CurrentCell = row.Cells[nameColumn.Index];
-            entriesGrid.FirstDisplayedScrollingRowIndex = row.Index;
-        }
+        SelectGridRow(rowIndex, scrollToRow: true);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -398,6 +429,7 @@ internal partial class MainForm : Form
             _shutdownStarted = true;
             _controller.StateChanged -= OnControllerStateChanged;
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            CancelRefreshQuietly(_presentationRefreshCancellation);
             _shutdown.Cancel();
             _shutdown.Dispose();
         }
@@ -585,7 +617,6 @@ internal partial class MainForm : Form
         _presentation.SetFilter(filter);
         UpdateFilterButtonColors();
         RefreshGrid(GetCurrentSelectionKey());
-        UpdateCommandAvailability();
     }
 
     private void SearchTextBox_TextChanged()
@@ -596,9 +627,7 @@ internal partial class MainForm : Form
         }
 
         _presentation.SetSearchText(searchTextBox.Text);
-        UpdateFilterLabels();
         RefreshGrid(GetCurrentSelectionKey());
-        UpdateCommandAvailability();
     }
 
     private void EntriesGrid_ColumnHeaderMouseClick(object? sender, DataGridViewCellMouseEventArgs e)
@@ -618,7 +647,7 @@ internal partial class MainForm : Form
         RefreshGrid(GetCurrentSelectionKey());
     }
 
-    private void RefreshView(string? progressMessage = null)
+    private void RefreshView(string? progressMessage = null, bool refreshSourceRows = true)
     {
         if (IsDisposed)
         {
@@ -626,6 +655,7 @@ internal partial class MainForm : Form
         }
 
         ShortcutSelectionKey? selectedKey = GetCurrentSelectionKey();
+        ShortcutSelectionKey? topVisibleKey = GetTopVisibleSelectionKey();
         if (_controller.RecoveryDuplicateRemovalFailureCount == 0)
         {
             _runtimeWarnings.Clear("recovery-duplicates");
@@ -646,70 +676,221 @@ internal partial class MainForm : Form
                 AppStrings.ShortcutIdentityUnavailableFormat(_controller.ParkedShortcutsWithoutIdentityCount));
         }
 
-        _isUpdatingView = true;
-        try
-        {
-            IReadOnlyList<ShortcutListPresentationRow> rows = _controller.GetShortcutList()
-                .Select(CreatePresentationRow)
-                .ToArray();
-            _presentation.SetRows(rows);
-            UpdateFilterLabels();
-            UpdateFilterButtonColors();
-            RefreshGrid(selectedKey);
-            UpdateCommandAvailability();
-            DisplayStatus(progressMessage, rows.Count);
-            DisplayIssues();
-        }
-        finally
-        {
-            _isUpdatingView = false;
-        }
+        DisplayStatus(progressMessage, _sourceRows.Count);
+        DisplayIssues();
+        SchedulePresentationRefresh(refreshSourceRows, selectedKey, topVisibleKey, progressMessage);
     }
 
     private void RefreshGrid(ShortcutSelectionKey? selectedKey)
     {
-        bool wasUpdating = _isUpdatingView;
+        SchedulePresentationRefresh(
+            refreshSourceRows: false,
+            selectedKey: selectedKey,
+            topVisibleKey: GetTopVisibleSelectionKey(),
+            progressMessage: null);
+    }
+
+    private void SchedulePresentationRefresh(
+        bool refreshSourceRows,
+        ShortcutSelectionKey? selectedKey,
+        ShortcutSelectionKey? topVisibleKey,
+        string? progressMessage)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        _sourceRowsDirty |= refreshSourceRows;
+        _isPreparingPresentation = true;
+        UpdateCommandAvailability();
+        DisplayStatus(progressMessage, _sourceRows.Count);
+
+        long generation = Interlocked.Increment(ref _presentationGeneration);
+        CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
+        CancellationTokenSource? previous = Interlocked.Exchange(ref _presentationRefreshCancellation, cancellation);
+        CancelRefreshQuietly(previous);
+
+        bool rebuildSourceRows = _sourceRowsDirty;
+        IReadOnlyList<ShortcutListPresentationRow> sourceRows = _sourceRows;
+        IReadOnlyList<ShortcutListPresentationRow> previousVisibleRows = _currentView.VisibleRows;
+        ShortcutListFilter filter = _presentation.Filter;
+        string searchText = _presentation.SearchText;
+        ShortcutListSortColumn sortColumn = _presentation.SortColumn;
+        bool sortDescending = _presentation.SortDescending;
+        _ = PrepareAndPublishPresentationAsync(
+            generation,
+            cancellation,
+            rebuildSourceRows,
+            sourceRows,
+            previousVisibleRows,
+            filter,
+            searchText,
+            sortColumn,
+            sortDescending,
+            selectedKey,
+            topVisibleKey,
+            progressMessage);
+    }
+
+    private async Task PrepareAndPublishPresentationAsync(
+        long generation,
+        CancellationTokenSource cancellation,
+        bool rebuildSourceRows,
+        IReadOnlyList<ShortcutListPresentationRow> existingRows,
+        IReadOnlyList<ShortcutListPresentationRow> previousVisibleRows,
+        ShortcutListFilter filter,
+        string searchText,
+        ShortcutListSortColumn sortColumn,
+        bool sortDescending,
+        ShortcutSelectionKey? selectedKey,
+        ShortcutSelectionKey? topVisibleKey,
+        string? progressMessage)
+    {
+        CancellationToken token = cancellation.Token;
+        try
+        {
+            IReadOnlyList<ShortcutListPresentationRow> sourceRows = rebuildSourceRows
+                ? await Task.Run(() => BuildShortcutPresentationRows(token), token).ConfigureAwait(false)
+                : existingRows;
+            ShortcutListViewSnapshot snapshot = await Task.Run(
+                () => ShortcutListPresentation.CreateSnapshot(
+                    sourceRows,
+                    filter,
+                    searchText,
+                    sortColumn,
+                    sortDescending,
+                    token),
+                token).ConfigureAwait(false);
+            bool visibleRowsChanged = !snapshot.VisibleRows.SequenceEqual(previousVisibleRows);
+            token.ThrowIfCancellationRequested();
+            PostToUi(() =>
+            {
+                if (IsDisposed || generation != Interlocked.Read(ref _presentationGeneration))
+                {
+                    return;
+                }
+
+                try
+                {
+                    PublishPresentation(
+                        sourceRows,
+                        snapshot,
+                        visibleRowsChanged,
+                        selectedKey,
+                        topVisibleKey,
+                        progressMessage);
+                }
+                catch (Exception)
+                {
+                    ShowPresentationFailure();
+                }
+            });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception)
+        {
+            PostToUi(() =>
+            {
+                if (IsDisposed || generation != Interlocked.Read(ref _presentationGeneration))
+                {
+                    return;
+                }
+
+                ShowPresentationFailure();
+            });
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _presentationRefreshCancellation, null, cancellation);
+            cancellation.Dispose();
+        }
+    }
+
+    private IReadOnlyList<ShortcutListPresentationRow> BuildShortcutPresentationRows(CancellationToken cancellationToken)
+    {
+        IReadOnlyList<ShortcutListEntry> entries = _controller.GetShortcutList(cancellationToken);
+        List<ShortcutListPresentationRow> rows = new(entries.Count);
+        foreach (ShortcutListEntry entry in entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            rows.Add(CreatePresentationRow(entry));
+        }
+
+        return rows.ToArray();
+    }
+
+    private void PublishPresentation(
+        IReadOnlyList<ShortcutListPresentationRow> sourceRows,
+        ShortcutListViewSnapshot snapshot,
+        bool visibleRowsChanged,
+        ShortcutSelectionKey? selectedKey,
+        ShortcutSelectionKey? topVisibleKey,
+        string? progressMessage)
+    {
+        using DataGridViewRedrawScope? redrawScope = visibleRowsChanged && snapshot.VisibleRows.Count > 0
+            ? new DataGridViewRedrawScope(entriesGrid)
+            : null;
         _isUpdatingView = true;
         try
         {
-            entriesGrid.Rows.Clear();
-            bool selectionRestored = false;
-            foreach (ShortcutListPresentationRow item in _presentation.GetVisibleRows())
+            if (visibleRowsChanged)
             {
-                string displayName = item.Entry.IsHidden
-                    ? AppStrings.HiddenNameFormat(item.Entry.Name)
-                    : item.Entry.Name;
-                int index = entriesGrid.Rows.Add(displayName, item.Location, item.Status);
-                DataGridViewRow row = entriesGrid.Rows[index];
-                row.Tag = item;
-                WindowsTheme.ApplyGridRow(entriesGrid, row);
-                WindowsTheme.ApplyStatusCell(
-                    row.Cells[statusColumn.Index],
-                    item.NeedsReview,
-                    item.Approved,
-                    item.Recovery);
-                if (selectedKey is ShortcutSelectionKey key && key.Matches(item.Entry))
+                object? previousDataSource = entriesGrid.DataSource;
+                try
                 {
-                    row.Selected = true;
-                    entriesGrid.CurrentCell = row.Cells[nameColumn.Index];
-                    selectionRestored = true;
+                    entriesGrid.DataSource = snapshot.VisibleRows;
+                }
+                catch
+                {
+                    entriesGrid.DataSource = previousDataSource;
+                    throw;
                 }
             }
 
-            emptyStateLabel.Text = _presentation.TotalCount == 0
-                ? AppStrings.NoShortcuts
-                : AppStrings.NoMatchingShortcuts;
-            bool scanComplete = _controller.ScanIssues.Count == 0
-                && _controller.LastFailure is null
-                && _controller.StartupFailure is null;
-            emptyStateLabel.Visible = entriesGrid.Rows.Count == 0
-                && (_presentation.TotalCount > 0 || _canManage && scanComplete);
+            _sourceRows = sourceRows;
+            _sourceRowsDirty = false;
+            _currentView = snapshot;
+            UpdateFilterLabels(snapshot);
+            UpdateFilterButtonColors();
+
+            bool selectionRestored = selectedKey is ShortcutSelectionKey key
+                && SelectVisibleEntry(entry => key.Matches(entry.Entry), scroll: false);
+            bool pendingSelectionApplied = false;
+            if (!selectionRestored && _pendingShortcutSelection is Guid pendingId)
+            {
+                selectionRestored = SelectVisibleEntry(
+                    entry => entry.Entry.Shortcut?.Id == pendingId,
+                    scroll: true);
+                pendingSelectionApplied = selectionRestored;
+                if (selectionRestored || _controller.HasCompletedScan)
+                {
+                    _pendingShortcutSelection = null;
+                }
+            }
 
             if (!selectionRestored)
             {
                 entriesGrid.ClearSelection();
                 entriesGrid.CurrentCell = null;
             }
+
+            if (!pendingSelectionApplied && topVisibleKey is ShortcutSelectionKey visibleKey)
+            {
+                SelectVisibleEntry(entry => visibleKey.Matches(entry.Entry), scroll: true, select: false);
+            }
+
+            emptyStateLabel.Text = _unavailableMessage
+                ?? (_sourceRows.Count == 0
+                    ? _controller.HasCompletedScan ? AppStrings.NoShortcuts : AppStrings.Loading
+                    : AppStrings.NoMatchingShortcuts);
+            emptyStateLabel.Visible = snapshot.VisibleRows.Count == 0;
+            _retryPresentationButton.Visible = false;
+            _presentationFailure = null;
+            _hasSuccessfulPresentation |= _stateLoaded;
+            _isPreparingPresentation = false;
 
             nameColumn.HeaderCell.SortGlyphDirection = _presentation.SortColumn == ShortcutListSortColumn.Name
                 ? _presentation.SortDescending ? SortOrder.Descending : SortOrder.Ascending
@@ -723,7 +904,128 @@ internal partial class MainForm : Form
         }
         finally
         {
-            _isUpdatingView = wasUpdating;
+            _isUpdatingView = false;
+        }
+
+        UpdateCommandAvailability();
+        DisplayStatus(progressMessage, sourceRows.Count);
+        DisplayIssues();
+    }
+
+    private void ShowPresentationFailure()
+    {
+        _isPreparingPresentation = false;
+        _presentationFailure = AppStrings.ShortcutListBuildFailure;
+        _retryPresentationButton.Visible = true;
+        if (!_hasSuccessfulPresentation)
+        {
+            emptyStateLabel.Text = _presentationFailure;
+            emptyStateLabel.Visible = true;
+        }
+
+        statusLabel.Text = _presentationFailure;
+        UpdateCommandAvailability();
+    }
+
+    private bool SelectVisibleEntry(
+        Func<ShortcutListPresentationRow, bool> predicate,
+        bool scroll,
+        bool select = true)
+    {
+        for (int index = 0; index < _currentView.VisibleRows.Count; index++)
+        {
+            if (!predicate(_currentView.VisibleRows[index]))
+            {
+                continue;
+            }
+
+            DataGridViewRow row = entriesGrid.Rows[index];
+            if (select)
+            {
+                row.Selected = true;
+                entriesGrid.CurrentCell = row.Cells[nameColumn.Index];
+            }
+
+            if (scroll)
+            {
+                entriesGrid.FirstDisplayedScrollingRowIndex = index;
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private int FindVisibleShortcut(Guid shortcutId)
+    {
+        for (int index = 0; index < _currentView.VisibleRows.Count; index++)
+        {
+            if (_currentView.VisibleRows[index].Entry.Shortcut?.Id == shortcutId)
+            {
+                return index;
+            }
+        }
+
+        return -1;
+    }
+
+    private void SelectGridRow(int rowIndex, bool scrollToRow)
+    {
+        if (rowIndex < 0 || rowIndex >= entriesGrid.Rows.Count)
+        {
+            return;
+        }
+
+        DataGridViewRow row = entriesGrid.Rows[rowIndex];
+        row.Selected = true;
+        entriesGrid.CurrentCell = row.Cells[nameColumn.Index];
+        if (scrollToRow)
+        {
+            entriesGrid.FirstDisplayedScrollingRowIndex = rowIndex;
+        }
+    }
+
+    private void EntriesGrid_CellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
+    {
+        if (e.RowIndex < 0
+            || entriesGrid.Rows[e.RowIndex].DataBoundItem is not ShortcutListPresentationRow item)
+        {
+            return;
+        }
+
+        WindowsTheme.ApplyGridCellStyle(e.CellStyle, e.RowIndex);
+        if (e.ColumnIndex == statusColumn.Index)
+        {
+            WindowsTheme.ApplyStatusCell(e.CellStyle, item.NeedsReview, item.Approved, item.Recovery);
+        }
+    }
+
+    private void PostToUi(Action action)
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+
+        try
+        {
+            BeginInvoke(action);
+        }
+        catch (InvalidOperationException)
+        {
+            // The window is closing.
+        }
+    }
+
+    private static void CancelRefreshQuietly(CancellationTokenSource? cancellation)
+    {
+        try
+        {
+            cancellation?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // A completed refresh released its source between reading and canceling it.
         }
     }
 
@@ -733,7 +1035,7 @@ internal partial class MainForm : Form
         TrackedShortcut? shortcut = entry.Shortcut;
         bool recovery = entry.Status == ShortcutStatus.Parked
             || shortcut is not null && (shortcut.Operation != ShortcutOperation.None
-                || !_controller.IsManageableShortcut(shortcut.Id));
+                || _controller.HasCompletedScan && !_controller.IsManageableShortcut(shortcut.Id));
         bool needsReview = !recovery && (shortcut is null || entry.Status == ShortcutStatus.Pending);
         bool approved = !recovery && entry.Status == ShortcutStatus.ApprovedVisible;
         return new ShortcutListPresentationRow(
@@ -746,12 +1048,12 @@ internal partial class MainForm : Form
             entry.IsHidden);
     }
 
-    private void UpdateFilterLabels()
+    private void UpdateFilterLabels(ShortcutListViewSnapshot snapshot)
     {
-        allFilterButton.Text = AppStrings.AllFilterFormat(_presentation.CountFor(ShortcutListFilter.All));
-        needsReviewFilterButton.Text = AppStrings.NeedsReviewFilterFormat(_presentation.CountFor(ShortcutListFilter.NeedsReview));
-        approvedFilterButton.Text = AppStrings.ApprovedFilterFormat(_presentation.CountFor(ShortcutListFilter.Approved));
-        recoveryFilterButton.Text = AppStrings.RecoveryFilterFormat(_presentation.CountFor(ShortcutListFilter.Recovery));
+        allFilterButton.Text = AppStrings.AllFilterFormat(snapshot.AllCount);
+        needsReviewFilterButton.Text = AppStrings.NeedsReviewFilterFormat(snapshot.NeedsReviewCount);
+        approvedFilterButton.Text = AppStrings.ApprovedFilterFormat(snapshot.ApprovedCount);
+        recoveryFilterButton.Text = AppStrings.RecoveryFilterFormat(snapshot.RecoveryCount);
     }
 
     private void UpdateFilterButtonColors()
@@ -774,18 +1076,7 @@ internal partial class MainForm : Form
         WindowsTheme.Apply(moreMenu);
         WindowsTheme.Apply(_shortcutActionsMenu);
         UpdateFilterButtonColors();
-        foreach (DataGridViewRow row in entriesGrid.Rows)
-        {
-            if (row.Tag is ShortcutListPresentationRow item)
-            {
-                WindowsTheme.ApplyStatusCell(
-                    row.Cells[statusColumn.Index],
-                    item.NeedsReview,
-                    item.Approved,
-                    item.Recovery);
-            }
-        }
-
+        entriesGrid.Invalidate();
         ThemeChanged?.Invoke();
     }
 
@@ -810,7 +1101,7 @@ internal partial class MainForm : Form
         bool canRetry = _canManage && manageable && shortcut?.Operation != ShortcutOperation.None
             && shortcut is not null
             && _controller.IsOperationUnresolved(shortcut.Id);
-        bool canUseShortcutActions = _canManage && noOperation && shortcut is not null;
+        bool canUseShortcutActions = _canManage && !_isPreparingPresentation && noOperation && shortcut is not null;
 
         SetActionButton(approveButton, canApprove);
         SetActionButton(parkButton, canPark);
@@ -836,7 +1127,7 @@ internal partial class MainForm : Form
         scanButton.Enabled = CanScanNow;
         addDesktopShortcutButton.Visible = _canManage && _controller.CanAddDesktopShortcut;
         addDesktopShortcutButton.Enabled = CanAddDesktopShortcut;
-        moreButton.Enabled = _canManage;
+        moreButton.Enabled = _canManage && !_isPreparingPresentation;
         CommandAvailabilityChanged?.Invoke();
     }
 
@@ -852,7 +1143,7 @@ internal partial class MainForm : Form
         }
 
         _isBusy = true;
-        RefreshView(progressMessage);
+        RefreshView(progressMessage, refreshSourceRows: false);
         try
         {
             await command();
@@ -882,6 +1173,7 @@ internal partial class MainForm : Form
 
     private void OnControllerStateChanged()
     {
+        Interlocked.Increment(ref _presentationGeneration);
         if (IsDisposed || !IsHandleCreated)
         {
             return;
@@ -891,7 +1183,11 @@ internal partial class MainForm : Form
         {
             try
             {
-                BeginInvoke(new Action(() => RefreshView()));
+                BeginInvoke(new Action(() =>
+                {
+                    _sourceRowsDirty = true;
+                    RefreshView();
+                }));
             }
             catch (InvalidOperationException)
             {
@@ -901,6 +1197,7 @@ internal partial class MainForm : Form
             return;
         }
 
+        _sourceRowsDirty = true;
         RefreshView();
     }
 
@@ -942,10 +1239,28 @@ internal partial class MainForm : Form
             return;
         }
 
+        if (_presentationFailure is not null)
+        {
+            statusLabel.Text = _presentationFailure;
+            return;
+        }
+
+        if (_unavailableMessage is not null)
+        {
+            statusLabel.Text = _unavailableMessage;
+            return;
+        }
+
         IReadOnlyList<string> runtimeWarningMessages = _runtimeWarnings.Messages;
         if (runtimeWarningMessages.Count > 0)
         {
             statusLabel.Text = runtimeWarningMessages[0];
+            return;
+        }
+
+        if (!_stateLoaded || !_controller.HasCompletedScan)
+        {
+            statusLabel.Text = _stateLoaded ? AppStrings.Scanning : AppStrings.Loading;
             return;
         }
 
@@ -1011,7 +1326,7 @@ internal partial class MainForm : Form
     private void SetActionButton(Button button, bool canRun)
     {
         button.Visible = canRun;
-        button.Enabled = canRun && !_isBusy;
+        button.Enabled = canRun && !_isBusy && !_isPreparingPresentation;
     }
 
     private ShortcutListEntry? GetSelectedEntry()
@@ -1021,15 +1336,23 @@ internal partial class MainForm : Form
 
     private ShortcutListPresentationRow? GetSelectedRow()
     {
-        return entriesGrid.CurrentRow?.Tag as ShortcutListPresentationRow
+        return entriesGrid.CurrentRow?.DataBoundItem as ShortcutListPresentationRow
             ?? entriesGrid.SelectedRows.Cast<DataGridViewRow>()
-                .Select(row => row.Tag as ShortcutListPresentationRow)
+                .Select(row => row.DataBoundItem as ShortcutListPresentationRow)
                 .FirstOrDefault(row => row is not null);
     }
 
     private ShortcutSelectionKey? GetCurrentSelectionKey()
     {
         return GetSelectionKey(GetSelectedEntry());
+    }
+
+    private ShortcutSelectionKey? GetTopVisibleSelectionKey()
+    {
+        int rowIndex = entriesGrid.FirstDisplayedScrollingRowIndex;
+        return rowIndex >= 0 && rowIndex < entriesGrid.Rows.Count
+            ? GetSelectionKey((entriesGrid.Rows[rowIndex].DataBoundItem as ShortcutListPresentationRow)?.Entry)
+            : null;
     }
 
     private static ShortcutSelectionKey? GetSelectionKey(ShortcutListEntry? entry)
@@ -1062,7 +1385,7 @@ internal partial class MainForm : Form
             return AppStrings.RecoveryCheckRequired;
         }
 
-        if (!_controller.IsManageableShortcut(shortcut.Id))
+        if (_controller.HasCompletedScan && !_controller.IsManageableShortcut(shortcut.Id))
         {
             return AppStrings.RecoveryCheckRequired;
         }
@@ -1216,7 +1539,7 @@ internal partial class MainForm : Form
             : _runtimeWarnings.Set(source, warning);
         if (changed)
         {
-            RefreshView();
+            RefreshView(refreshSourceRows: false);
         }
     }
 

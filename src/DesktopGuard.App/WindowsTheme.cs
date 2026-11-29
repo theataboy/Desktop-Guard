@@ -33,27 +33,36 @@ internal static class WindowsTheme
         }
     }
 
-    public static void ApplyGridRow(DataGridView grid, DataGridViewRow row)
-    {
-        ArgumentNullException.ThrowIfNull(grid);
-        ArgumentNullException.ThrowIfNull(row);
-        if (!ReferenceEquals(row.DataGridView, grid))
-        {
-            throw new ArgumentException("The row must belong to the supplied grid.", nameof(row));
-        }
-
-        ApplyGridRow(row, GetCurrentPalette());
-    }
-
     public static void ApplyFilterButton(RadioButton button)
     {
         ArgumentNullException.ThrowIfNull(button);
         ApplyFilterButton(button, GetCurrentPalette());
     }
 
+    public static void ApplyGridCellStyle(DataGridViewCellStyle style, int rowIndex)
+    {
+        ArgumentNullException.ThrowIfNull(style);
+        if (rowIndex < 0)
+        {
+            return;
+        }
+
+        ThemePalette palette = GetCurrentPalette();
+        style.BackColor = rowIndex % 2 == 0 ? palette.Surface : palette.SubtleSurface;
+        style.ForeColor = palette.Text;
+        style.SelectionBackColor = palette.Selection;
+        style.SelectionForeColor = palette.SelectionText;
+    }
+
     public static void ApplyStatusCell(DataGridViewCell cell, bool needsReview, bool approved, bool recovery)
     {
         ArgumentNullException.ThrowIfNull(cell);
+        ApplyStatusCell(cell.Style, needsReview, approved, recovery);
+    }
+
+    public static void ApplyStatusCell(DataGridViewCellStyle style, bool needsReview, bool approved, bool recovery)
+    {
+        ArgumentNullException.ThrowIfNull(style);
         ThemePalette palette = GetCurrentPalette();
         (Color background, Color foreground) = needsReview
             ? (palette.ReviewBackground, palette.ReviewForeground)
@@ -62,8 +71,8 @@ internal static class WindowsTheme
                 : recovery
                     ? (palette.RecoveryBackground, palette.RecoveryForeground)
                     : (palette.Surface, palette.Text);
-        cell.Style.BackColor = background;
-        cell.Style.ForeColor = foreground;
+        style.BackColor = background;
+        style.ForeColor = foreground;
     }
 
     private static void ApplyFilterButton(RadioButton button, ThemePalette palette)
@@ -207,11 +216,6 @@ internal static class WindowsTheme
             grid.AlternatingRowsDefaultCellStyle.SelectionForeColor = palette.SelectionText;
             grid.RowHeadersDefaultCellStyle.BackColor = palette.SubtleSurface;
             grid.RowHeadersDefaultCellStyle.ForeColor = palette.Text;
-            foreach (DataGridViewRow row in grid.Rows)
-            {
-                ApplyGridRow(row, palette);
-            }
-
             return;
         }
 
@@ -267,18 +271,6 @@ internal static class WindowsTheme
 
         control.BackColor = control is Form ? palette.Form : palette.Surface;
         control.ForeColor = palette.ControlText;
-    }
-
-    private static void ApplyGridRow(DataGridViewRow row, ThemePalette palette)
-    {
-        Color rowBackground = row.Index % 2 == 0 ? palette.Surface : palette.SubtleSurface;
-        foreach (DataGridViewCell cell in row.Cells)
-        {
-            cell.Style.BackColor = rowBackground;
-            cell.Style.ForeColor = palette.Text;
-            cell.Style.SelectionBackColor = palette.Selection;
-            cell.Style.SelectionForeColor = palette.SelectionText;
-        }
     }
 
     private readonly record struct ThemePalette(

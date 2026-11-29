@@ -273,6 +273,9 @@
   <data name="NoShortcuts" xml:space="preserve">
     <value>No desktop shortcuts were found.</value>
   </data>
+  <data name="ShortcutListBuildFailure" xml:space="preserve">
+    <value>The shortcut list could not be displayed. Try again.</value>
+  </data>
   <data name="NoMatchingShortcuts" xml:space="preserve">
     <value>No shortcuts match the current search and filters.</value>
   </data>
@@ -452,6 +455,15 @@
   </data>
   <data name="ActivityHistoryEmpty" xml:space="preserve">
     <value>No activity has been recorded yet.</value>
+  </data>
+  <data name="ActivityHistoryLoading" xml:space="preserve">
+    <value>Loading activity history…</value>
+  </data>
+  <data name="ActivityHistoryBuildFailure" xml:space="preserve">
+    <value>Activity history could not be displayed. Try again.</value>
+  </data>
+  <data name="RetryLoading" xml:space="preserve">
+    <value>Retry loading</value>
   </data>
   <data name="ActivityHistoryErrorCodeFormat" xml:space="preserve">
     <value>Windows/HResult code: {0}</value>

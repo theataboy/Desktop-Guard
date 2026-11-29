@@ -177,9 +177,18 @@ internal sealed class DesktopGuardApplicationContext : ApplicationContext
 
     private async Task InitializeAsync(IDesktopRootProvider rootProvider, bool startInBackground)
     {
+        bool showMainForm = false;
         try
         {
-            await Task.Run(_controller.Initialize);
+            await Task.Run(_controller.LoadState);
+            _mainForm.SetStateLoaded();
+            showMainForm = ShouldShowMainForm(startInBackground, _controller.State.StartMinimized);
+            if (showMainForm)
+            {
+                _mainForm.Show();
+            }
+
+            await Task.Run(_controller.CompleteInitialization);
             _monitor = new DesktopMonitor(
                 rootProvider,
                 cancellationToken => _controller.RefreshAsync(cancellationToken));
@@ -192,10 +201,6 @@ internal sealed class DesktopGuardApplicationContext : ApplicationContext
             ProcessPendingNotificationActivation();
             _startAtSignInMenuItem.Enabled = true;
             UpdateTraySettings();
-            if (ShouldShowMainForm(startInBackground, _controller.State.StartMinimized))
-            {
-                _mainForm.Show();
-            }
         }
         catch (Exception exception)
         {

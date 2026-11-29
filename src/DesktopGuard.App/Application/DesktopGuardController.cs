@@ -31,6 +31,7 @@ internal sealed class DesktopGuardController
     private Exception? _lastFailure;
     private Exception? _startupFailure;
     private Guid? _nextRecoveryDuplicateCandidateId;
+    private bool _hasCompletedScan;
 
     public DesktopGuardController(
         DesktopInventoryScanner scanner,
@@ -57,6 +58,10 @@ internal sealed class DesktopGuardController
     public event Action? StateChanged;
 
     public DesktopGuardState State => _state;
+
+    public bool HasLoadedState { get; private set; }
+
+    public bool HasCompletedScan => _hasCompletedScan;
 
     public IReadOnlyList<DesktopEvent> ActivityHistory => _state.Events.ToArray();
 
@@ -132,39 +137,58 @@ internal sealed class DesktopGuardController
         }
     }
 
-    public IReadOnlyList<ShortcutListEntry> GetShortcutList()
+    public IReadOnlyList<ShortcutListEntry> GetShortcutList(CancellationToken cancellationToken = default)
     {
-        List<ShortcutListEntry> entries = _state.Shortcuts
-            .Select(shortcut => new ShortcutListEntry(
+        DesktopGuardState state = _state;
+        DesktopInventorySnapshot inventory = _inventory;
+        List<ShortcutListEntry> entries = [];
+        foreach (TrackedShortcut shortcut in state.Shortcuts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            entries.Add(new ShortcutListEntry(
                 shortcut.Name,
                 shortcut.RootKind,
                 shortcut.Status,
                 shortcut,
-                TryReadHidden(shortcut)))
-            .ToList();
+                TryReadHidden(shortcut)));
+        }
 
-        foreach (DesktopRootSnapshot publicRoot in _inventory.Roots.Where(
-            root => root.RootKind == DesktopRootKind.Public && root.IsComplete))
+        foreach (DesktopRootSnapshot publicRoot in inventory.Roots)
         {
-            DesktopRootCheckpoint? publicCheckpoint = _state.Roots.FirstOrDefault(
+            cancellationToken.ThrowIfCancellationRequested();
+            if (publicRoot.RootKind != DesktopRootKind.Public || !publicRoot.IsComplete)
+            {
+                continue;
+            }
+
+            DesktopRootCheckpoint? publicCheckpoint = state.Roots.FirstOrDefault(
                 root => root.RootKind == DesktopRootKind.Public);
-            entries.AddRange(publicRoot.Entries
-                .Where(entry => entry.Kind == DesktopEntryKind.Shortcut
-                    && (publicCheckpoint is null
-                        || !PathsEqual(publicCheckpoint.RootPath, publicRoot.RootPath)
-                        || publicCheckpoint.KnownPaths.Any(path => PathsEqual(path, entry.Path)))
-                    && (publicCheckpoint is null || !PathsEqual(publicCheckpoint.RootPath, publicRoot.RootPath)
-                        || !_state.Shortcuts.Any(shortcut => shortcut.RootKind == DesktopRootKind.Public
-                            && PathsEqual(shortcut.RootPath, publicRoot.RootPath)
-                            && PathsEqual(shortcut.OriginalPath, entry.Path))))
-                .Select(entry => new ShortcutListEntry(
+            bool checkpointMatchesRoot = publicCheckpoint is not null
+                && PathsEqual(publicCheckpoint.RootPath, publicRoot.RootPath);
+            foreach (DesktopInventoryEntry entry in publicRoot.Entries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (entry.Kind != DesktopEntryKind.Shortcut
+                    || (checkpointMatchesRoot
+                        && !publicCheckpoint!.KnownPaths.Any(path => PathsEqual(path, entry.Path)))
+                    || (checkpointMatchesRoot && state.Shortcuts.Any(shortcut =>
+                        shortcut.RootKind == DesktopRootKind.Public
+                        && PathsEqual(shortcut.RootPath, publicRoot.RootPath)
+                        && PathsEqual(shortcut.OriginalPath, entry.Path))))
+                {
+                    continue;
+                }
+
+                entries.Add(new ShortcutListEntry(
                     entry.Name,
                     DesktopRootKind.Public,
                     Status: null,
                     Shortcut: null,
-                    IsHidden: entry.IsHidden)));
+                    IsHidden: entry.IsHidden));
+            }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return entries
             .OrderBy(entry => entry.RootKind)
             .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
@@ -189,7 +213,23 @@ internal sealed class DesktopGuardController
 
     public void Initialize()
     {
+        LoadState();
+        CompleteInitialization();
+    }
+
+    public void LoadState()
+    {
         _state = _stateStore.Load();
+        HasLoadedState = true;
+    }
+
+    public void CompleteInitialization()
+    {
+        if (!HasLoadedState)
+        {
+            throw new InvalidOperationException("The state must be loaded before initialization can continue.");
+        }
+
         ResolveInterruptedOperations();
         BackfillParkedShortcutIdentities();
 
@@ -240,6 +280,7 @@ internal sealed class DesktopGuardController
 
             _scanIssues = issues;
             _lastFailure = null;
+            _hasCompletedScan = true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

@@ -51,20 +51,56 @@ internal sealed class ShortcutListPresentation
 
     public IReadOnlyList<ShortcutListPresentationRow> GetVisibleRows()
     {
-        List<ShortcutListPresentationRow> rows = FilterBySearch(_rows)
-            .Where(row => MatchesFilter(row, Filter))
-            .ToList();
-        StringComparer comparer = StringComparer.CurrentCultureIgnoreCase;
-        rows.Sort((left, right) =>
+        return CreateSnapshot(_rows, Filter, SearchText, SortColumn, SortDescending).VisibleRows;
+    }
+
+    public static ShortcutListViewSnapshot CreateSnapshot(
+        IEnumerable<ShortcutListPresentationRow> rows,
+        ShortcutListFilter filter,
+        string? searchText,
+        ShortcutListSortColumn sortColumn,
+        bool sortDescending,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        string search = searchText?.Trim() ?? string.Empty;
+        List<ShortcutListPresentationRow> filteredBySearch = [];
+        foreach (ShortcutListPresentationRow row in rows)
         {
-            int comparison = SortColumn switch
+            cancellationToken.ThrowIfCancellationRequested();
+            if (search.Length == 0
+                || row.Entry.Name.Contains(search, StringComparison.CurrentCultureIgnoreCase))
+            {
+                filteredBySearch.Add(row);
+            }
+        }
+
+        int allCount = filteredBySearch.Count;
+        int needsReviewCount = CountFor(filteredBySearch, ShortcutListFilter.NeedsReview, cancellationToken);
+        int approvedCount = CountFor(filteredBySearch, ShortcutListFilter.Approved, cancellationToken);
+        int recoveryCount = CountFor(filteredBySearch, ShortcutListFilter.Recovery, cancellationToken);
+        List<ShortcutListPresentationRow> visibleRows = [];
+        foreach (ShortcutListPresentationRow row in filteredBySearch)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (MatchesFilter(row, filter))
+            {
+                visibleRows.Add(row);
+            }
+        }
+
+        StringComparer comparer = StringComparer.CurrentCultureIgnoreCase;
+        visibleRows.Sort((left, right) =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int comparison = sortColumn switch
             {
                 ShortcutListSortColumn.Location => comparer.Compare(left.Location, right.Location),
                 ShortcutListSortColumn.Status => comparer.Compare(left.Status, right.Status),
                 _ => comparer.Compare(left.Entry.Name, right.Entry.Name),
             };
 
-            if (SortDescending)
+            if (sortDescending)
             {
                 comparison = comparison < 0 ? 1 : comparison > 0 ? -1 : 0;
             }
@@ -101,7 +137,30 @@ internal sealed class ShortcutListPresentation
             return Nullable.Compare(left.Entry.Shortcut?.Id, right.Entry.Shortcut?.Id);
         });
 
-        return rows;
+        return new ShortcutListViewSnapshot(
+            visibleRows.ToArray(),
+            allCount,
+            needsReviewCount,
+            approvedCount,
+            recoveryCount);
+    }
+
+    private static int CountFor(
+        IEnumerable<ShortcutListPresentationRow> rows,
+        ShortcutListFilter filter,
+        CancellationToken cancellationToken)
+    {
+        int count = 0;
+        foreach (ShortcutListPresentationRow row in rows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (MatchesFilter(row, filter))
+            {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     private IEnumerable<ShortcutListPresentationRow> FilterBySearch(IEnumerable<ShortcutListPresentationRow> rows)

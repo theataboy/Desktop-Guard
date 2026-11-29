@@ -120,6 +120,12 @@ internal static class AppStrings
 
     public static string ActivityHistoryEmpty => GetRequiredString(nameof(ActivityHistoryEmpty));
 
+    public static string ActivityHistoryLoading => GetRequiredString(nameof(ActivityHistoryLoading));
+
+    public static string ActivityHistoryBuildFailure => GetRequiredString(nameof(ActivityHistoryBuildFailure));
+
+    public static string RetryLoading => GetRequiredString(nameof(RetryLoading));
+
     public static string ActivityHistoryErrorCodeFormat(string code) =>
         Format(nameof(ActivityHistoryErrorCodeFormat), code);
 
@@ -383,6 +389,8 @@ internal static class AppStrings
     public static string Loading => GetRequiredString(nameof(Loading));
 
     public static string NoShortcuts => GetRequiredString(nameof(NoShortcuts));
+
+    public static string ShortcutListBuildFailure => GetRequiredString(nameof(ShortcutListBuildFailure));
 
     public static string NoMatchingShortcuts => GetRequiredString(nameof(NoMatchingShortcuts));
 
