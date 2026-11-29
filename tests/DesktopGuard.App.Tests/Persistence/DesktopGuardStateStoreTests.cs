@@ -440,6 +440,60 @@ public sealed class DesktopGuardStateStoreTests
     }
 
     [TestMethod]
+    public void Load_VersionNinePreservesDecisionsAndMigratesLegacyEventsAsSightings()
+    {
+        using TemporaryDirectory temporaryDirectory = new();
+        string desktop = Directory.CreateDirectory(Path.Combine(temporaryDirectory.Path, "Desktop")).FullName;
+        string path = Path.Combine(desktop, "Creality Print 7.3.lnk");
+        Guid shortcutId = Guid.NewGuid();
+        DesktopGuardState legacy = new()
+        {
+            SchemaVersion = 9,
+            StartAtSignIn = false,
+            AutoParkDelayMinutes = 7,
+            Roots = [new DesktopRootCheckpoint(DesktopRootKind.User, desktop, true, [path])],
+            Shortcuts =
+            [
+                new TrackedShortcut(shortcutId, DesktopRootKind.User, desktop, "Creality Print 7.3.lnk", path,
+                    ShortcutStatus.Pending, null, ShortcutOperation.None, null),
+            ],
+            Events = [new DesktopEvent("Creality Print 7.3.lnk", path, DateTimeOffset.UtcNow)],
+        };
+        JsonObject document = JsonSerializer.SerializeToNode(legacy)!.AsObject();
+        JsonObject oldEvent = document[nameof(DesktopGuardState.Events)]!.AsArray().Single()!.AsObject();
+        foreach (string property in new[]
+        {
+            nameof(DesktopEvent.Kind),
+            nameof(DesktopEvent.Outcome),
+            nameof(DesktopEvent.Reason),
+            nameof(DesktopEvent.Action),
+            nameof(DesktopEvent.Operation),
+            nameof(DesktopEvent.Status),
+            nameof(DesktopEvent.RootKind),
+            nameof(DesktopEvent.ShortcutId),
+            nameof(DesktopEvent.RelatedShortcutId),
+            nameof(DesktopEvent.SystemErrorCode),
+        })
+        {
+            oldEvent.Remove(property);
+        }
+
+        File.WriteAllText(Path.Combine(temporaryDirectory.Path, "state.json"), document.ToJsonString());
+
+        DesktopGuardState migrated = new DesktopGuardStateStore(temporaryDirectory.Path).Load();
+
+        Assert.AreEqual(DesktopGuardState.CurrentSchemaVersion, migrated.SchemaVersion);
+        Assert.IsFalse(migrated.StartAtSignIn);
+        Assert.AreEqual(7, migrated.AutoParkDelayMinutes);
+        Assert.AreEqual(shortcutId, migrated.Shortcuts.Single().Id);
+        Assert.AreEqual(ShortcutStatus.Pending, migrated.Shortcuts.Single().Status);
+        Assert.AreEqual(DesktopEventKind.EntrySeen, migrated.Events.Single().Kind);
+        Assert.AreEqual(DesktopEventOutcome.None, migrated.Events.Single().Outcome);
+        Assert.IsNull(migrated.Events.Single().ShortcutId);
+        Assert.IsTrue(DesktopStateValidator.IsValid(migrated));
+    }
+
+    [TestMethod]
     public void Load_WhenStateIsCorrupt_PreservesTheFileAndFailsClosed()
     {
         using TemporaryDirectory temporaryDirectory = new();
@@ -455,7 +509,7 @@ public sealed class DesktopGuardStateStoreTests
     }
 
     [TestMethod]
-    public void Save_WhenSerializedStateExceedsLimit_PreservesPriorState()
+    public void Save_WhenHistoryExceedsLimit_PrunesOldestEventsAndPreservesState()
     {
         using TemporaryDirectory temporaryDirectory = new();
         DesktopGuardStateStore store = new(temporaryDirectory.Path);
@@ -463,16 +517,22 @@ public sealed class DesktopGuardStateStoreTests
         string root = @"C:\" + string.Join("\\", Enumerable.Repeat("d", 300));
         string name = new string('x', 251) + ".lnk";
         string filePath = Path.Combine(root, name);
-        DesktopEvent repeatedEvent = new(name, filePath, DateTimeOffset.UtcNow);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
         DesktopGuardState oversized = new()
         {
-            Events = Enumerable.Repeat(repeatedEvent, InventoryReconciler.MaximumEventCount).ToList(),
+            Events = Enumerable.Range(0, InventoryReconciler.MaximumEventCount)
+                .Select(index => new DesktopEvent(name, filePath, now.AddSeconds(index))).ToList(),
         };
 
-        StateStoreException exception = Assert.Throws<StateStoreException>(() => store.Save(oversized));
+        DesktopGuardState saved = store.Save(oversized);
+        DesktopGuardState loaded = store.Load();
 
-        Assert.AreEqual(StateStoreFailureKind.TooLarge, exception.Kind);
-        Assert.IsFalse(store.Load().StartAtSignIn);
+        Assert.IsLessThan(InventoryReconciler.MaximumEventCount, saved.Events.Count);
+        Assert.IsNotEmpty(saved.Events);
+        Assert.HasCount(saved.Events.Count, loaded.Events);
+        Assert.AreEqual(oversized.Events[^1].TimestampUtc, loaded.Events[^1].TimestampUtc);
+        Assert.IsTrue(loaded.Events[0].TimestampUtc > oversized.Events[0].TimestampUtc);
+        Assert.IsTrue(loaded.StartAtSignIn);
         Assert.HasCount(1, Directory.GetFiles(temporaryDirectory.Path));
     }
 

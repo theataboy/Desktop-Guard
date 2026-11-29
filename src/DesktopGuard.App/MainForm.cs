@@ -52,6 +52,12 @@ internal partial class MainForm : Form
         addDesktopShortcutButton.Text = AppStrings.AddDesktopShortcutButton;
         moreButton.Text = AppStrings.More;
         openRecoveryFolderMenuItem.Text = AppStrings.OpenRecoveryFolderMenuItem;
+        ToolStripMenuItem activityHistoryMenuItem = new(AppStrings.ActivityHistoryMenuItem)
+        {
+            Name = "activityHistoryMenuItem",
+        };
+        activityHistoryMenuItem.Click += (_, _) => ShowActivityHistory();
+        moreMenu.Items.Insert(1, activityHistoryMenuItem);
         settingsMenuItem.Text = AppStrings.SettingsMenuItem;
         allFilterButton.Text = AppStrings.AllFilterFormat(0);
         needsReviewFilterButton.Text = AppStrings.NeedsReviewFilterFormat(0);
@@ -143,6 +149,13 @@ internal partial class MainForm : Form
         using AboutDialog dialog = new(
             AboutInformation.FromAssembly(typeof(MainForm).Assembly),
             new AboutActionLauncher(applicationDirectory));
+        dialog.ShowDialog(this);
+    }
+
+    private void ShowActivityHistory()
+    {
+        using ActivityHistoryForm dialog = new(_controller.ActivityHistory, _controller.State.Shortcuts);
+        dialog.Icon = Icon;
         dialog.ShowDialog(this);
     }
 
@@ -669,6 +682,7 @@ internal partial class MainForm : Form
                 int index = entriesGrid.Rows.Add(displayName, item.Location, item.Status);
                 DataGridViewRow row = entriesGrid.Rows[index];
                 row.Tag = item;
+                WindowsTheme.ApplyGridRow(entriesGrid, row);
                 WindowsTheme.ApplyStatusCell(
                     row.Cells[statusColumn.Index],
                     item.NeedsReview,

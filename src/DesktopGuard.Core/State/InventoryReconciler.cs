@@ -119,17 +119,43 @@ public sealed class InventoryReconciler
                             AutoParkingEvaluated = true,
                         };
                         shortcuts[shortcutIndex] = activeShortcut;
+                        events.Add(CreateActivityEvent(
+                            activeShortcut,
+                            nowUtc,
+                            DesktopEventKind.AutoParkingScheduled,
+                            DesktopEventOutcome.ScheduledForAutoParking,
+                            DesktopEventReason.None,
+                            DesktopActivityAction.AutoPark,
+                            relatedShortcutId: parkedRule.Id));
                     }
                     else if (CanCompleteAutoParkingEvaluation(shortcuts, entry))
                     {
                         activeShortcut = activeShortcut with { AutoParkingEvaluated = true };
                         shortcuts[shortcutIndex] = activeShortcut;
+                        events.Add(CreateActivityEvent(
+                            activeShortcut,
+                            nowUtc,
+                            DesktopEventKind.AutoParkingEvaluated,
+                            DesktopEventOutcome.ComparedNoMatch,
+                            GetIdentityComparisonFailure(shortcuts, entry),
+                            DesktopActivityAction.AutoPark));
+                    }
+                    else if (ShouldRecordDeferredIdentity(events, activeShortcut.Id))
+                    {
+                        events.Add(CreateActivityEvent(
+                            activeShortcut,
+                            nowUtc,
+                            DesktopEventKind.AutoParkingDeferred,
+                            DesktopEventOutcome.ComparedIdentityUnavailable,
+                            DesktopEventReason.IdentityUnavailable,
+                            DesktopActivityAction.AutoPark));
                     }
                 }
 
                 if (activeShortcut?.Status == ShortcutStatus.ScheduledForAutoParking
                     && !IsValidAutoParkingMatch(shortcuts, activeShortcut, entry))
                 {
+                    DesktopEventReason reason = GetInvalidAutoParkingReason(shortcuts, activeShortcut, entry);
                     int shortcutIndex = shortcuts.FindIndex(shortcut => shortcut.Id == activeShortcut.Id);
                     activeShortcut = activeShortcut with
                     {
@@ -140,6 +166,13 @@ public sealed class InventoryReconciler
                         AutoParkingEvaluated = true,
                     };
                     shortcuts[shortcutIndex] = activeShortcut;
+                    events.Add(CreateActivityEvent(
+                        activeShortcut,
+                        nowUtc,
+                        DesktopEventKind.AutoParkingCanceled,
+                        DesktopEventOutcome.PendingReview,
+                        reason,
+                        DesktopActivityAction.AutoPark));
                     if (rootSnapshot.RootKind == DesktopRootKind.User)
                     {
                         newUserShortcuts.Add(activeShortcut);
@@ -168,8 +201,6 @@ public sealed class InventoryReconciler
                 if (isNew)
                 {
                     DesktopEvent desktopEvent = new(entry.Name, entry.Path, nowUtc);
-                    events.Add(desktopEvent);
-                    newEvents.Add(desktopEvent);
 
                     if (entry.Kind == DesktopEntryKind.Shortcut)
                     {
@@ -180,6 +211,35 @@ public sealed class InventoryReconciler
                                 ? CreateShortcut(entry, ShortcutStatus.Pending)
                                 : CreateScheduledShortcut(entry, nowUtc);
                             shortcuts.Add(shortcut);
+                            if (parkedRule is not null)
+                            {
+                                events.Add(CreateActivityEvent(
+                                    shortcut,
+                                    nowUtc,
+                                    DesktopEventKind.AutoParkingScheduled,
+                                    DesktopEventOutcome.ScheduledForAutoParking,
+                                    DesktopEventReason.None,
+                                    DesktopActivityAction.AutoPark,
+                                    relatedShortcutId: parkedRule.Id));
+                            }
+
+                            desktopEvent = desktopEvent with
+                            {
+                                Outcome = parkedRule is null
+                                    ? entry.ShortcutIdentityHash is { Length: 32 }
+                                        ? DesktopEventOutcome.ComparedNoMatch
+                                        : DesktopEventOutcome.ComparedIdentityUnavailable
+                                    : DesktopEventOutcome.ScheduledForAutoParking,
+                                Reason = parkedRule is null
+                                    ? GetIdentityComparisonFailure(shortcuts, entry)
+                                    : DesktopEventReason.None,
+                                Action = parkedRule is null ? null : DesktopActivityAction.AutoPark,
+                                RootKind = entry.RootKind,
+                                ShortcutId = shortcut.Id,
+                                RelatedShortcutId = parkedRule?.Id,
+                                Status = shortcut.Status,
+                                Kind = DesktopEventKind.EntrySeen,
+                            };
                             if (parkedRule is null && rootSnapshot.RootKind == DesktopRootKind.User)
                             {
                                 newUserShortcuts.Add(shortcut);
@@ -190,6 +250,9 @@ public sealed class InventoryReconciler
                             }
                         }
                     }
+
+                    events.Add(desktopEvent);
+                    newEvents.Add(desktopEvent);
                 }
                 else if (entry.Kind == DesktopEntryKind.Shortcut
                     && activeShortcut is null)
@@ -200,12 +263,25 @@ public sealed class InventoryReconciler
                 }
             }
 
-            shortcuts.RemoveAll(shortcut =>
-                shortcut.RootKind == rootSnapshot.RootKind
+            TrackedShortcut[] missingShortcuts = shortcuts.Where(shortcut =>
+                    shortcut.RootKind == rootSnapshot.RootKind
                     && PathsEqual(shortcut.RootPath, rootSnapshot.RootPath)
                     && shortcut.Status != ShortcutStatus.Parked
                     && shortcut.Operation == ShortcutOperation.None
-                    && !currentPaths.Contains(shortcut.OriginalPath));
+                    && !currentPaths.Contains(shortcut.OriginalPath))
+                .ToArray();
+            foreach (TrackedShortcut missingShortcut in missingShortcuts)
+            {
+                events.Add(CreateActivityEvent(
+                    missingShortcut,
+                    nowUtc,
+                    DesktopEventKind.EntryMissing,
+                    DesktopEventOutcome.None,
+                    DesktopEventReason.SourceMissing,
+                    null));
+            }
+
+            shortcuts.RemoveAll(shortcut => missingShortcuts.Any(missing => missing.Id == shortcut.Id));
 
             roots.Remove(existingRoot);
             roots.Add(existingRoot with
@@ -325,6 +401,106 @@ public sealed class InventoryReconciler
         bool hasIdentityMatch = parkedInRoot.Any(shortcut =>
             shortcut.ShortcutIdentityHash!.AsSpan().SequenceEqual(identityHash));
         return !hasIdentityMatch || entry.SourceContentHash is { Length: 32 };
+    }
+
+    private static bool HasParkedRuleWithoutIdentity(
+        IEnumerable<TrackedShortcut> shortcuts,
+        DesktopInventoryEntry entry)
+    {
+        return shortcuts.Any(shortcut => shortcut.Status == ShortcutStatus.Parked
+            && shortcut.RootKind == entry.RootKind
+            && PathsEqual(shortcut.RootPath, entry.RootPath)
+            && shortcut.ShortcutIdentityHash is not { Length: 32 });
+    }
+
+    private static bool HasParkedRuleInRoot(
+        IEnumerable<TrackedShortcut> shortcuts,
+        DesktopInventoryEntry entry)
+    {
+        return shortcuts.Any(shortcut => shortcut.Status == ShortcutStatus.Parked
+            && shortcut.RootKind == entry.RootKind
+            && PathsEqual(shortcut.RootPath, entry.RootPath));
+    }
+
+    private static DesktopEventReason GetIdentityComparisonFailure(
+        IEnumerable<TrackedShortcut> shortcuts,
+        DesktopInventoryEntry entry)
+    {
+        if (entry.ShortcutIdentityHash is not { Length: 32 })
+        {
+            return DesktopEventReason.IdentityUnavailable;
+        }
+
+        if (!HasParkedRuleInRoot(shortcuts, entry))
+        {
+            return DesktopEventReason.NoMatchingParkedIdentity;
+        }
+
+        return HasParkedRuleWithoutIdentity(shortcuts, entry)
+            ? DesktopEventReason.IdentityUnavailable
+            : DesktopEventReason.NoMatchingParkedIdentity;
+    }
+
+    private static DesktopEventReason GetInvalidAutoParkingReason(
+        IEnumerable<TrackedShortcut> shortcuts,
+        TrackedShortcut scheduled,
+        DesktopInventoryEntry entry)
+    {
+        if (entry.ShortcutIdentityHash is not { Length: 32 }
+            || scheduled.ShortcutIdentityHash is not { Length: 32 })
+        {
+            return DesktopEventReason.IdentityUnavailable;
+        }
+
+        if (!scheduled.ShortcutIdentityHash.AsSpan().SequenceEqual(entry.ShortcutIdentityHash))
+        {
+            return DesktopEventReason.SourceChanged;
+        }
+
+        if (entry.SourceContentHash is not { Length: 32 }
+            || scheduled.AutoParkingContentHash is not { Length: 32 }
+            || !scheduled.AutoParkingContentHash.AsSpan().SequenceEqual(entry.SourceContentHash))
+        {
+            return DesktopEventReason.SourceChanged;
+        }
+
+        return FindMatchingParkedRule(shortcuts, entry) is null
+            ? DesktopEventReason.MatchingParkedRuleUnavailable
+            : DesktopEventReason.None;
+    }
+
+    private static bool ShouldRecordDeferredIdentity(IEnumerable<DesktopEvent> events, Guid shortcutId)
+    {
+        DesktopEvent? lastShortcutEvent = events.LastOrDefault(item => item.ShortcutId == shortcutId);
+        return lastShortcutEvent is not
+        {
+            Kind: DesktopEventKind.AutoParkingDeferred,
+            Reason: DesktopEventReason.IdentityUnavailable,
+        };
+    }
+
+    private static DesktopEvent CreateActivityEvent(
+        TrackedShortcut shortcut,
+        DateTimeOffset timestampUtc,
+        DesktopEventKind kind,
+        DesktopEventOutcome outcome,
+        DesktopEventReason reason,
+        DesktopActivityAction? action,
+        Guid? relatedShortcutId = null)
+    {
+        return new DesktopEvent(
+            shortcut.Name,
+            shortcut.OriginalPath,
+            timestampUtc,
+            kind,
+            outcome,
+            reason,
+            action,
+            null,
+            shortcut.Status,
+            shortcut.RootKind,
+            shortcut.Id,
+            relatedShortcutId);
     }
 
     private static TrackedShortcut? FindActiveShortcut(

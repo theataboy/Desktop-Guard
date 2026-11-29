@@ -33,6 +33,18 @@ internal static class WindowsTheme
         }
     }
 
+    public static void ApplyGridRow(DataGridView grid, DataGridViewRow row)
+    {
+        ArgumentNullException.ThrowIfNull(grid);
+        ArgumentNullException.ThrowIfNull(row);
+        if (!ReferenceEquals(row.DataGridView, grid))
+        {
+            throw new ArgumentException("The row must belong to the supplied grid.", nameof(row));
+        }
+
+        ApplyGridRow(row, GetCurrentPalette());
+    }
+
     public static void ApplyFilterButton(RadioButton button)
     {
         ArgumentNullException.ThrowIfNull(button);
@@ -191,8 +203,15 @@ internal static class WindowsTheme
             grid.DefaultCellStyle.SelectionForeColor = palette.SelectionText;
             grid.AlternatingRowsDefaultCellStyle.BackColor = palette.SubtleSurface;
             grid.AlternatingRowsDefaultCellStyle.ForeColor = palette.Text;
+            grid.AlternatingRowsDefaultCellStyle.SelectionBackColor = palette.Selection;
+            grid.AlternatingRowsDefaultCellStyle.SelectionForeColor = palette.SelectionText;
             grid.RowHeadersDefaultCellStyle.BackColor = palette.SubtleSurface;
             grid.RowHeadersDefaultCellStyle.ForeColor = palette.Text;
+            foreach (DataGridViewRow row in grid.Rows)
+            {
+                ApplyGridRow(row, palette);
+            }
+
             return;
         }
 
@@ -248,6 +267,18 @@ internal static class WindowsTheme
 
         control.BackColor = control is Form ? palette.Form : palette.Surface;
         control.ForeColor = palette.ControlText;
+    }
+
+    private static void ApplyGridRow(DataGridViewRow row, ThemePalette palette)
+    {
+        Color rowBackground = row.Index % 2 == 0 ? palette.Surface : palette.SubtleSurface;
+        foreach (DataGridViewCell cell in row.Cells)
+        {
+            cell.Style.BackColor = rowBackground;
+            cell.Style.ForeColor = palette.Text;
+            cell.Style.SelectionBackColor = palette.Selection;
+            cell.Style.SelectionForeColor = palette.SelectionText;
+        }
     }
 
     private readonly record struct ThemePalette(

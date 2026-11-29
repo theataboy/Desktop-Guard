@@ -1,5 +1,8 @@
 using System.Globalization;
 using System.Resources;
+using DesktopGuard.Core.DesktopScanning;
+using DesktopGuard.Core.Shortcuts;
+using DesktopGuard.Core.State;
 
 namespace DesktopGuard.App.Resources;
 
@@ -92,6 +95,200 @@ internal static class AppStrings
         Format(nameof(ShortcutIdentityUnavailableFormat), count);
 
     public static string More => GetRequiredString(nameof(More));
+
+    public static string ActivityHistoryMenuItem => GetRequiredString(nameof(ActivityHistoryMenuItem));
+
+    public static string ActivityHistoryTitle => GetRequiredString(nameof(ActivityHistoryTitle));
+
+    public static string ActivityHistorySearch => GetRequiredString(nameof(ActivityHistorySearch));
+
+    public static string ActivityHistoryScopeNote => GetRequiredString(nameof(ActivityHistoryScopeNote));
+
+    public static string ActivityHistoryTimeColumn => GetRequiredString(nameof(ActivityHistoryTimeColumn));
+
+    public static string ActivityHistoryShortcutColumn => GetRequiredString(nameof(ActivityHistoryShortcutColumn));
+
+    public static string ActivityHistoryPathColumn => GetRequiredString(nameof(ActivityHistoryPathColumn));
+
+    public static string ActivityHistoryLocationColumn => GetRequiredString(nameof(ActivityHistoryLocationColumn));
+
+    public static string ActivityHistoryEventColumn => GetRequiredString(nameof(ActivityHistoryEventColumn));
+
+    public static string ActivityHistoryDetailsColumn => GetRequiredString(nameof(ActivityHistoryDetailsColumn));
+
+    public static string ActivityHistoryCloseButton => GetRequiredString(nameof(ActivityHistoryCloseButton));
+
+    public static string ActivityHistoryEmpty => GetRequiredString(nameof(ActivityHistoryEmpty));
+
+    public static string ActivityHistoryErrorCodeFormat(string code) =>
+        Format(nameof(ActivityHistoryErrorCodeFormat), code);
+
+    public static string ActivityHistoryMatchedShortcutFormat(string name) =>
+        Format(nameof(ActivityHistoryMatchedShortcutFormat), name);
+
+    public static string ActivityHistoryNotificationUnconfirmed =>
+        GetRequiredString(nameof(ActivityHistoryNotificationUnconfirmed));
+
+    public static string ActivityLocationRecovery => GetRequiredString(nameof(ActivityLocationRecovery));
+
+    public static string ActivityLocationRecycleBin => GetRequiredString(nameof(ActivityLocationRecycleBin));
+
+    public static string ActivityLocationDeleted => GetRequiredString(nameof(ActivityLocationDeleted));
+
+    public static string ActivityEntrySeen => GetRequiredString(nameof(ActivityEntrySeen));
+
+    public static string ActivityEntryMissing => GetRequiredString(nameof(ActivityEntryMissing));
+
+    public static string ActivityAutoParkingScheduled => GetRequiredString(nameof(ActivityAutoParkingScheduled));
+
+    public static string ActivityAutoParkingEvaluated => GetRequiredString(nameof(ActivityAutoParkingEvaluated));
+
+    public static string ActivityAutoParkingDeferred => GetRequiredString(nameof(ActivityAutoParkingDeferred));
+
+    public static string ActivityAutoParkingCanceled => GetRequiredString(nameof(ActivityAutoParkingCanceled));
+
+    public static string ActivityActionStarted => GetRequiredString(nameof(ActivityActionStarted));
+
+    public static string ActivityActionSucceeded => GetRequiredString(nameof(ActivityActionSucceeded));
+
+    public static string ActivityActionFailed => GetRequiredString(nameof(ActivityActionFailed));
+
+    public static string ActivityNeedsRecovery => GetRequiredString(nameof(ActivityNeedsRecovery));
+
+    public static string ActivityNotificationRequested => GetRequiredString(nameof(ActivityNotificationRequested));
+
+    public static string ActivityUnknownEvent => GetRequiredString(nameof(ActivityUnknownEvent));
+
+    public static string ActivityNoMatchingParkedIdentity => GetRequiredString(nameof(ActivityNoMatchingParkedIdentity));
+
+    public static string ActivityIdentityUnavailable => GetRequiredString(nameof(ActivityIdentityUnavailable));
+
+    public static string ActivityMatchingRuleUnavailable => GetRequiredString(nameof(ActivityMatchingRuleUnavailable));
+
+    public static string ActivitySourceChanged => GetRequiredString(nameof(ActivitySourceChanged));
+
+    public static string ActivitySourceMissing => GetRequiredString(nameof(ActivitySourceMissing));
+
+    public static string ActivityRootIncomplete => GetRequiredString(nameof(ActivityRootIncomplete));
+
+    public static string ActivityFileNotStable => GetRequiredString(nameof(ActivityFileNotStable));
+
+    public static string ActivityAccessDenied => GetRequiredString(nameof(ActivityAccessDenied));
+
+    public static string ActivityFileLocked => GetRequiredString(nameof(ActivityFileLocked));
+
+    public static string ActivityInvalidState => GetRequiredString(nameof(ActivityInvalidState));
+
+    public static string ActivityInvalidPath => GetRequiredString(nameof(ActivityInvalidPath));
+
+    public static string ActivityDestinationConflict => GetRequiredString(nameof(ActivityDestinationConflict));
+
+    public static string ActivityRecoveryUnavailable => GetRequiredString(nameof(ActivityRecoveryUnavailable));
+
+    public static string ActivityAmbiguousRecovery => GetRequiredString(nameof(ActivityAmbiguousRecovery));
+
+    public static string ActivityIoFailure => GetRequiredString(nameof(ActivityIoFailure));
+
+    public static string ActivityOperationInterrupted => GetRequiredString(nameof(ActivityOperationInterrupted));
+
+    public static string ActivityOtherFailure => GetRequiredString(nameof(ActivityOtherFailure));
+
+    public static string ActivityActionApprove => GetRequiredString(nameof(ActivityActionApprove));
+
+    public static string ActivityActionPark => GetRequiredString(nameof(ActivityActionPark));
+
+    public static string ActivityActionAutoPark => GetRequiredString(nameof(ActivityActionAutoPark));
+
+    public static string ActivityActionRestore => GetRequiredString(nameof(ActivityActionRestore));
+
+    public static string ActivityActionMoveToUserDesktop => GetRequiredString(nameof(ActivityActionMoveToUserDesktop));
+
+    public static string ActivityActionMoveToPublicDesktop => GetRequiredString(nameof(ActivityActionMoveToPublicDesktop));
+
+    public static string ActivityActionRename => GetRequiredString(nameof(ActivityActionRename));
+
+    public static string ActivityActionMakeVisible => GetRequiredString(nameof(ActivityActionMakeVisible));
+
+    public static string ActivityActionDelete => GetRequiredString(nameof(ActivityActionDelete));
+
+    public static string ActivityActionCreateDesktopShortcut => GetRequiredString(nameof(ActivityActionCreateDesktopShortcut));
+
+    public static string ActivityActionOpenProperties => GetRequiredString(nameof(ActivityActionOpenProperties));
+
+    public static string ActivityActionRemoveDuplicate => GetRequiredString(nameof(ActivityActionRemoveDuplicate));
+
+    public static string ActivityLocationUnknown => GetRequiredString(nameof(ActivityLocationUnknown));
+
+    internal static string ActivityEventLabel(DesktopEventKind kind) => kind switch
+    {
+        DesktopEventKind.EntrySeen => ActivityEntrySeen,
+        DesktopEventKind.EntryMissing => ActivityEntryMissing,
+        DesktopEventKind.AutoParkingScheduled => ActivityAutoParkingScheduled,
+        DesktopEventKind.AutoParkingEvaluated => ActivityAutoParkingEvaluated,
+        DesktopEventKind.AutoParkingDeferred => ActivityAutoParkingDeferred,
+        DesktopEventKind.AutoParkingCanceled => ActivityAutoParkingCanceled,
+        DesktopEventKind.ActionStarted => ActivityActionStarted,
+        DesktopEventKind.ActionSucceeded => ActivityActionSucceeded,
+        DesktopEventKind.ActionFailed => ActivityActionFailed,
+        DesktopEventKind.NeedsRecovery => ActivityNeedsRecovery,
+        DesktopEventKind.NotificationRequested => ActivityNotificationRequested,
+        _ => ActivityUnknownEvent,
+    };
+
+    internal static string ActivityReasonText(DesktopEventReason reason) => reason switch
+    {
+        DesktopEventReason.None => string.Empty,
+        DesktopEventReason.NoMatchingParkedIdentity => ActivityNoMatchingParkedIdentity,
+        DesktopEventReason.IdentityUnavailable => ActivityIdentityUnavailable,
+        DesktopEventReason.MatchingParkedRuleUnavailable => ActivityMatchingRuleUnavailable,
+        DesktopEventReason.SourceChanged => ActivitySourceChanged,
+        DesktopEventReason.SourceMissing => ActivitySourceMissing,
+        DesktopEventReason.RootIncomplete => ActivityRootIncomplete,
+        DesktopEventReason.FileNotStable => ActivityFileNotStable,
+        DesktopEventReason.AccessDenied => ActivityAccessDenied,
+        DesktopEventReason.FileLocked => ActivityFileLocked,
+        DesktopEventReason.InvalidState => ActivityInvalidState,
+        DesktopEventReason.InvalidPath => ActivityInvalidPath,
+        DesktopEventReason.DestinationConflict => ActivityDestinationConflict,
+        DesktopEventReason.RecoveryUnavailable => ActivityRecoveryUnavailable,
+        DesktopEventReason.AmbiguousRecovery => ActivityAmbiguousRecovery,
+        DesktopEventReason.IoFailure => ActivityIoFailure,
+        DesktopEventReason.OperationInterrupted => ActivityOperationInterrupted,
+        _ => ActivityOtherFailure,
+    };
+
+    internal static string ActivityActionText(DesktopActivityAction? action) => action switch
+    {
+        DesktopActivityAction.Approve => ActivityActionApprove,
+        DesktopActivityAction.Park => ActivityActionPark,
+        DesktopActivityAction.AutoPark => ActivityActionAutoPark,
+        DesktopActivityAction.Restore => ActivityActionRestore,
+        DesktopActivityAction.MoveToUserDesktop => ActivityActionMoveToUserDesktop,
+        DesktopActivityAction.MoveToPublicDesktop => ActivityActionMoveToPublicDesktop,
+        DesktopActivityAction.Rename => ActivityActionRename,
+        DesktopActivityAction.MakeVisible => ActivityActionMakeVisible,
+        DesktopActivityAction.Delete => ActivityActionDelete,
+        DesktopActivityAction.CreateDesktopShortcut => ActivityActionCreateDesktopShortcut,
+        DesktopActivityAction.OpenProperties => ActivityActionOpenProperties,
+        DesktopActivityAction.RemoveRecoveryDuplicate => ActivityActionRemoveDuplicate,
+        _ => string.Empty,
+    };
+
+    internal static string ActivityLocationName(DesktopRootKind? rootKind) => rootKind switch
+    {
+        DesktopRootKind.User => GetRequiredString(nameof(UserDesktop)),
+        DesktopRootKind.Public => GetRequiredString(nameof(PublicDesktop)),
+        _ => ActivityLocationUnknown,
+    };
+
+    internal static string ActivityStatusText(ShortcutStatus? status) => status switch
+    {
+        ShortcutStatus.Pending => PendingReview,
+        ShortcutStatus.ApprovedVisible => ApprovedVisible,
+        ShortcutStatus.ScheduledForAutoParking => ScheduledForAutoParking,
+        ShortcutStatus.Parked => Parked,
+        _ => string.Empty,
+    };
 
     public static string Settings => GetRequiredString(nameof(Settings));
 

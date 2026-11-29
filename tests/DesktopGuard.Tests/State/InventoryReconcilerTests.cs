@@ -142,6 +142,56 @@ public sealed class InventoryReconcilerTests
     }
 
     [TestMethod]
+    public void Reconcile_NewShortcutWithoutIdentityRecordsWhyAutomaticParkingCouldNotBeCompared()
+    {
+        string userRoot = CreateRootPath("unreadable-new-shortcut");
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        DesktopGuardState baseline = _reconciler.Reconcile(
+            new DesktopGuardState(),
+            new DesktopInventorySnapshot([Root(DesktopRootKind.User, userRoot, complete: true)]),
+            now).State;
+
+        InventoryReconciliation result = _reconciler.Reconcile(
+            baseline,
+            new DesktopInventorySnapshot([Root(DesktopRootKind.User, userRoot, complete: true,
+                Entry(DesktopRootKind.User, userRoot, "Unreadable.lnk"))]),
+            now.AddMinutes(1));
+
+        DesktopEvent seen = result.State.Events.Single(item => item.Kind == DesktopEventKind.EntrySeen);
+        Assert.AreEqual(DesktopEventOutcome.ComparedIdentityUnavailable, seen.Outcome);
+        Assert.AreEqual(DesktopEventReason.IdentityUnavailable, seen.Reason);
+        Assert.AreEqual(ShortcutStatus.Pending, result.State.Shortcuts.Single().Status);
+    }
+
+    [TestMethod]
+    public void Reconcile_OnlyRecordsMissingAfterACompleteScan()
+    {
+        string userRoot = CreateRootPath("missing-scan-event");
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        DesktopGuardState baseline = _reconciler.Reconcile(
+            new DesktopGuardState(),
+            new DesktopInventorySnapshot([Root(DesktopRootKind.User, userRoot, complete: true,
+                Entry(DesktopRootKind.User, userRoot, "Program.lnk"))]),
+            now).State;
+
+        InventoryReconciliation incomplete = _reconciler.Reconcile(
+            baseline,
+            new DesktopInventorySnapshot([Root(DesktopRootKind.User, userRoot, complete: false)]),
+            now.AddMinutes(1));
+        Assert.IsFalse(incomplete.State.Events.Any(item => item.Kind == DesktopEventKind.EntryMissing));
+        Assert.HasCount(1, incomplete.State.Shortcuts);
+
+        InventoryReconciliation complete = _reconciler.Reconcile(
+            incomplete.State,
+            new DesktopInventorySnapshot([Root(DesktopRootKind.User, userRoot, complete: true)]),
+            now.AddMinutes(2));
+
+        Assert.IsTrue(complete.State.Events.Any(item => item.Kind == DesktopEventKind.EntryMissing
+            && item.Reason == DesktopEventReason.SourceMissing));
+        Assert.IsEmpty(complete.State.Shortcuts);
+    }
+
+    [TestMethod]
     public void Reconcile_RestoredShortcutKeepsItsExistingDecisionAndCheckpointAfterRestore()
     {
         string userRoot = CreateRootPath("restored-shortcut");
@@ -373,6 +423,14 @@ public sealed class InventoryReconcilerTests
         Assert.AreEqual(now.AddMinutes(1), replacement.AutoParkingSinceUtc);
         Assert.AreEqual("Creality Print.lnk", replacement.Name);
         Assert.IsEmpty(result.NewUserShortcuts);
+        DesktopEvent seen = result.State.Events.Single(item =>
+            item.Kind == DesktopEventKind.EntrySeen && item.ShortcutId == replacement.Id);
+        Assert.AreEqual(DesktopEventOutcome.ScheduledForAutoParking, seen.Outcome);
+        Assert.AreEqual(original.Id, seen.RelatedShortcutId);
+        Assert.IsTrue(result.State.Events.Any(item =>
+            item.Kind == DesktopEventKind.AutoParkingScheduled
+                && item.ShortcutId == replacement.Id
+                && item.RelatedShortcutId == original.Id));
         Assert.IsTrue(DesktopStateValidator.IsValid(result.State));
     }
 
@@ -399,6 +457,10 @@ public sealed class InventoryReconcilerTests
         Assert.AreEqual(ShortcutStatus.Pending, copy.Status);
         Assert.IsNull(copy.ShortcutIdentityHash);
         Assert.HasCount(1, result.NewUserShortcuts);
+        Assert.IsTrue(result.State.Events.Any(item =>
+            item.Kind == DesktopEventKind.AutoParkingCanceled
+                && item.ShortcutId == copy.Id
+                && item.Reason == DesktopEventReason.SourceChanged));
 
         DesktopGuardState pending = ShortcutStateTransitions.BeginParking(result.State, copy.Id, Guid.NewGuid());
         TrackedShortcut parkedCopy = ShortcutStateTransitions.CompleteParking(pending, copy.Id).Shortcuts

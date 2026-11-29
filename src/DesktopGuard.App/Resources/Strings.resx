@@ -417,4 +417,184 @@
   <data name="UnknownScanIssue" xml:space="preserve">
     <value>An unexpected scan issue occurred.</value>
   </data>
+  <data name="ActivityHistoryMenuItem" xml:space="preserve">
+    <value>Activity history</value>
+  </data>
+  <data name="ActivityHistoryTitle" xml:space="preserve">
+    <value>Activity history</value>
+  </data>
+  <data name="ActivityHistorySearch" xml:space="preserve">
+    <value>Search by shortcut name or path</value>
+  </data>
+  <data name="ActivityHistoryScopeNote" xml:space="preserve">
+    <value>History records changes Desktop Guard sees after its initial scan and actions it attempts. It cannot identify which program created a shortcut or changes between scans.</value>
+  </data>
+  <data name="ActivityHistoryTimeColumn" xml:space="preserve">
+    <value>Time</value>
+  </data>
+  <data name="ActivityHistoryShortcutColumn" xml:space="preserve">
+    <value>Shortcut</value>
+  </data>
+  <data name="ActivityHistoryPathColumn" xml:space="preserve">
+    <value>Original path</value>
+  </data>
+  <data name="ActivityHistoryLocationColumn" xml:space="preserve">
+    <value>Location</value>
+  </data>
+  <data name="ActivityHistoryEventColumn" xml:space="preserve">
+    <value>Event</value>
+  </data>
+  <data name="ActivityHistoryDetailsColumn" xml:space="preserve">
+    <value>Details</value>
+  </data>
+  <data name="ActivityHistoryCloseButton" xml:space="preserve">
+    <value>Close</value>
+  </data>
+  <data name="ActivityHistoryEmpty" xml:space="preserve">
+    <value>No activity has been recorded yet.</value>
+  </data>
+  <data name="ActivityHistoryErrorCodeFormat" xml:space="preserve">
+    <value>Windows/HResult code: {0}</value>
+  </data>
+  <data name="ActivityHistoryMatchedShortcutFormat" xml:space="preserve">
+    <value>Matched parked shortcut: {0}</value>
+  </data>
+  <data name="ActivityHistoryNotificationUnconfirmed" xml:space="preserve">
+    <value>Windows may suppress this notification; display is unconfirmed.</value>
+  </data>
+  <data name="ActivityEntrySeen" xml:space="preserve">
+    <value>Entry seen</value>
+  </data>
+  <data name="ActivityEntryMissing" xml:space="preserve">
+    <value>Entry no longer present</value>
+  </data>
+  <data name="ActivityAutoParkingScheduled" xml:space="preserve">
+    <value>Automatic parking scheduled</value>
+  </data>
+  <data name="ActivityAutoParkingEvaluated" xml:space="preserve">
+    <value>Automatic parking evaluated</value>
+  </data>
+  <data name="ActivityAutoParkingDeferred" xml:space="preserve">
+    <value>Automatic parking deferred</value>
+  </data>
+  <data name="ActivityAutoParkingCanceled" xml:space="preserve">
+    <value>Automatic parking canceled</value>
+  </data>
+  <data name="ActivityActionStarted" xml:space="preserve">
+    <value>Action started</value>
+  </data>
+  <data name="ActivityActionSucceeded" xml:space="preserve">
+    <value>Action completed</value>
+  </data>
+  <data name="ActivityActionFailed" xml:space="preserve">
+    <value>Action failed</value>
+  </data>
+  <data name="ActivityNeedsRecovery" xml:space="preserve">
+    <value>Recovery needed</value>
+  </data>
+  <data name="ActivityNotificationRequested" xml:space="preserve">
+    <value>Notification requested</value>
+  </data>
+  <data name="ActivityUnknownEvent" xml:space="preserve">
+    <value>Activity recorded</value>
+  </data>
+  <data name="ActivityNoMatchingParkedIdentity" xml:space="preserve">
+    <value>No matching parked shortcut was found.</value>
+  </data>
+  <data name="ActivityIdentityUnavailable" xml:space="preserve">
+    <value>The shortcut identity could not be read.</value>
+  </data>
+  <data name="ActivityMatchingRuleUnavailable" xml:space="preserve">
+    <value>The matching parked shortcut is no longer available.</value>
+  </data>
+  <data name="ActivitySourceChanged" xml:space="preserve">
+    <value>The shortcut changed before the operation could complete.</value>
+  </data>
+  <data name="ActivitySourceMissing" xml:space="preserve">
+    <value>The shortcut was no longer present.</value>
+  </data>
+  <data name="ActivityRootIncomplete" xml:space="preserve">
+    <value>The Desktop could not be fully scanned.</value>
+  </data>
+  <data name="ActivityFileNotStable" xml:space="preserve">
+    <value>The shortcut was still changing.</value>
+  </data>
+  <data name="ActivityAccessDenied" xml:space="preserve">
+    <value>Windows denied access.</value>
+  </data>
+  <data name="ActivityFileLocked" xml:space="preserve">
+    <value>The shortcut was in use.</value>
+  </data>
+  <data name="ActivityInvalidState" xml:space="preserve">
+    <value>The saved shortcut state was not valid.</value>
+  </data>
+  <data name="ActivityInvalidPath" xml:space="preserve">
+    <value>The shortcut path failed validation.</value>
+  </data>
+  <data name="ActivityDestinationConflict" xml:space="preserve">
+    <value>The destination already contains a file.</value>
+  </data>
+  <data name="ActivityRecoveryUnavailable" xml:space="preserve">
+    <value>The Recovery folder could not be accessed.</value>
+  </data>
+  <data name="ActivityAmbiguousRecovery" xml:space="preserve">
+    <value>The file state could not be safely determined.</value>
+  </data>
+  <data name="ActivityIoFailure" xml:space="preserve">
+    <value>Windows could not complete the file operation.</value>
+  </data>
+  <data name="ActivityOperationInterrupted" xml:space="preserve">
+    <value>The operation was reconciled after an interruption.</value>
+  </data>
+  <data name="ActivityOtherFailure" xml:space="preserve">
+    <value>The operation could not be completed.</value>
+  </data>
+  <data name="ActivityActionApprove" xml:space="preserve">
+    <value>Approve</value>
+  </data>
+  <data name="ActivityActionPark" xml:space="preserve">
+    <value>Park in Recovery</value>
+  </data>
+  <data name="ActivityActionAutoPark" xml:space="preserve">
+    <value>Automatically park in Recovery</value>
+  </data>
+  <data name="ActivityActionRestore" xml:space="preserve">
+    <value>Restore to Desktop</value>
+  </data>
+  <data name="ActivityActionMoveToUserDesktop" xml:space="preserve">
+    <value>Move to User Desktop</value>
+  </data>
+  <data name="ActivityActionMoveToPublicDesktop" xml:space="preserve">
+    <value>Move to Public Desktop</value>
+  </data>
+  <data name="ActivityActionRename" xml:space="preserve">
+    <value>Rename</value>
+  </data>
+  <data name="ActivityActionMakeVisible" xml:space="preserve">
+    <value>Make visible</value>
+  </data>
+  <data name="ActivityActionDelete" xml:space="preserve">
+    <value>Delete</value>
+  </data>
+  <data name="ActivityActionCreateDesktopShortcut" xml:space="preserve">
+    <value>Create Desktop Guard shortcut</value>
+  </data>
+  <data name="ActivityActionOpenProperties" xml:space="preserve">
+    <value>Open Properties</value>
+  </data>
+  <data name="ActivityActionRemoveDuplicate" xml:space="preserve">
+    <value>Remove Recovery duplicate</value>
+  </data>
+  <data name="ActivityLocationUnknown" xml:space="preserve">
+    <value>Unknown location</value>
+  </data>
+  <data name="ActivityLocationRecovery" xml:space="preserve">
+    <value>Recovery</value>
+  </data>
+  <data name="ActivityLocationRecycleBin" xml:space="preserve">
+    <value>Recycle Bin</value>
+  </data>
+  <data name="ActivityLocationDeleted" xml:space="preserve">
+    <value>Deleted from Recovery</value>
+  </data>
 </root>

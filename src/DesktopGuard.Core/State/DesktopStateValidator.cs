@@ -59,6 +59,11 @@ public static class DesktopStateValidator
         return IsValidForVersion(state, 8, legacyVersionOne: false, allowCreating: true, allowExtendedOperations: true);
     }
 
+    public static bool IsValidVersionNine(DesktopGuardState state)
+    {
+        return IsValidForVersion(state, 9, legacyVersionOne: false, allowCreating: true, allowExtendedOperations: true);
+    }
+
     private static bool IsValidForVersion(
         DesktopGuardState state,
         int schemaVersion,
@@ -362,7 +367,17 @@ public static class DesktopStateValidator
                 Path.GetFileName(desktopEvent.Path),
                 desktopEvent.FileName,
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
-            && desktopEvent.TimestampUtc.Offset == TimeSpan.Zero;
+            && desktopEvent.TimestampUtc.Offset == TimeSpan.Zero
+            && Enum.IsDefined(desktopEvent.Kind)
+            && Enum.IsDefined(desktopEvent.Outcome)
+            && Enum.IsDefined(desktopEvent.Reason)
+            && (desktopEvent.Action is null || Enum.IsDefined(desktopEvent.Action.Value))
+            && (desktopEvent.Operation is null || Enum.IsDefined(desktopEvent.Operation.Value))
+            && (desktopEvent.Status is null || Enum.IsDefined(desktopEvent.Status.Value))
+            && (desktopEvent.RootKind is null || Enum.IsDefined(desktopEvent.RootKind.Value))
+            && (desktopEvent.ShortcutId is null || desktopEvent.ShortcutId != Guid.Empty)
+            && (desktopEvent.RelatedShortcutId is null || desktopEvent.RelatedShortcutId != Guid.Empty)
+            && (desktopEvent.SystemErrorCode is null || desktopEvent.SystemErrorCode != 0);
     }
 
     private static bool IsValidFileName(string? name)

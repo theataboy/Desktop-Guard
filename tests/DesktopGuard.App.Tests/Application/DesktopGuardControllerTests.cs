@@ -14,6 +14,32 @@ namespace DesktopGuard.App.Tests.Application;
 public sealed class DesktopGuardControllerTests
 {
     [TestMethod]
+    public async Task Rename_WhenDestinationAlreadyExists_RecordsPreflightFailure()
+    {
+        using TemporaryDirectory temporaryDirectory = new();
+        string desktop = Directory.CreateDirectory(Path.Combine(temporaryDirectory.Path, "Desktop")).FullName;
+        string publicDesktop = Directory.CreateDirectory(Path.Combine(temporaryDirectory.Path, "PublicDesktop")).FullName;
+        File.WriteAllText(Path.Combine(desktop, "First.lnk"), "first");
+        File.WriteAllText(Path.Combine(desktop, "Second.lnk"), "second");
+        FixedDesktopRootProvider roots = new(desktop, publicDesktop);
+        DesktopGuardStateStore store = new(Path.Combine(temporaryDirectory.Path, "Data"));
+        using WindowsNotificationService notifications = new();
+        DesktopGuardController controller = new(new DesktopInventoryScanner(roots), new InventoryReconciler(), store,
+            new ShortcutFileManager(roots, store, TimeSpan.Zero), new NoOpStartAtSignInManager(), notifications);
+        controller.Initialize();
+        TrackedShortcut shortcut = controller.State.Shortcuts.Single(item => item.Name == "First.lnk");
+
+        await Assert.ThrowsAsync<ShortcutFileOperationException>(
+            () => controller.RenameAsync(shortcut.Id, "Second", CancellationToken.None));
+
+        DesktopEvent failure = controller.ActivityHistory.Single(item => item.ShortcutId == shortcut.Id
+            && item.Kind == DesktopEventKind.ActionFailed);
+        Assert.AreEqual(DesktopActivityAction.Rename, failure.Action);
+        Assert.AreEqual(DesktopEventReason.DestinationConflict, failure.Reason);
+        Assert.IsTrue(File.Exists(shortcut.OriginalPath));
+    }
+
+    [TestMethod]
     public void IdentityReadBudget_StopsRepeatedMalformedReadsBefore64MiB()
     {
         using TemporaryDirectory temporaryDirectory = new();
@@ -400,6 +426,86 @@ public sealed class DesktopGuardControllerTests
         Assert.IsFalse(File.Exists(shortcutPath));
         Assert.IsTrue(File.Exists(fileManager.GetRecoveryFilePath(autoParked)));
         Assert.IsFalse(moveExecutor.AllowElevationWasRequested);
+        Assert.IsTrue(controller.ActivityHistory.Any(activity =>
+            activity.ShortcutId == scheduled.Id
+                && activity.Kind == DesktopEventKind.ActionStarted
+                && activity.Action == DesktopActivityAction.AutoPark));
+        Assert.IsTrue(controller.ActivityHistory.Any(activity =>
+            activity.ShortcutId == scheduled.Id
+                && activity.Kind == DesktopEventKind.ActionSucceeded
+                && activity.Action == DesktopActivityAction.AutoPark
+                && activity.Operation == ShortcutOperation.Parking
+                && activity.RelatedShortcutId == parkedRule.Id));
+    }
+
+    [TestMethod]
+    public void Initialize_WhenAutomaticParkingFails_RecordsSafeFailureAndLeavesShortcutForReview()
+    {
+        using TemporaryDirectory temporaryDirectory = new();
+        string desktop = Directory.CreateDirectory(Path.Combine(temporaryDirectory.Path, "Desktop")).FullName;
+        string publicDesktop = Directory.CreateDirectory(Path.Combine(temporaryDirectory.Path, "PublicDesktop")).FullName;
+        string data = Path.Combine(temporaryDirectory.Path, "AppData");
+        string name = "Creality Print.url";
+        string shortcutPath = Path.Combine(desktop, name);
+        File.WriteAllText(shortcutPath, "[InternetShortcut]\r\nURL=https://example.invalid/creality\r\n");
+        ShortcutIdentityReadResult identity = new ShortcutIdentityReader().TryRead(shortcutPath)!;
+        Assert.IsNotNull(identity);
+
+        Guid recoveryFolderId = Guid.NewGuid();
+        string recoveryFolder = Directory.CreateDirectory(
+            Path.Combine(data, "Recovery", recoveryFolderId.ToString("N"))).FullName;
+        File.WriteAllText(Path.Combine(recoveryFolder, "Previously Parked.url"),
+            "[InternetShortcut]\nURL=https://example.invalid/creality\n");
+        TrackedShortcut parkedRule = new(
+            Guid.NewGuid(), DesktopRootKind.User, desktop, "Previously Parked.url",
+            Path.Combine(desktop, "Previously Parked.url"), ShortcutStatus.Parked,
+            StatusBeforeParking: ShortcutStatus.Pending, Operation: ShortcutOperation.None,
+            RecoveryFolderId: recoveryFolderId, ShortcutIdentityHash: identity.IdentityHash);
+        TrackedShortcut scheduled = new(
+            Guid.NewGuid(), DesktopRootKind.User, desktop, name, shortcutPath,
+            ShortcutStatus.ScheduledForAutoParking, null, ShortcutOperation.None, null,
+            ShortcutIdentityHash: identity.IdentityHash,
+            AutoParkingSinceUtc: DateTimeOffset.UtcNow.AddMinutes(-3),
+            AutoParkingContentHash: identity.SourceContentHash);
+        DesktopGuardStateStore stateStore = new(data);
+        stateStore.Save(new DesktopGuardState
+        {
+            AutoParkDelayMinutes = 2,
+            Roots =
+            [
+                new DesktopRootCheckpoint(DesktopRootKind.User, desktop, true, [shortcutPath]),
+                new DesktopRootCheckpoint(DesktopRootKind.Public, publicDesktop, true, []),
+            ],
+            Shortcuts = [parkedRule, scheduled],
+        });
+        FixedDesktopRootProvider rootProvider = new(desktop, publicDesktop);
+        using WindowsNotificationService notifications = new();
+        ShortcutFileManager fileManager = new(
+            rootProvider,
+            stateStore,
+            new FileLockedMoveExecutor(),
+            TimeSpan.Zero);
+        DesktopGuardController controller = new(
+            new DesktopInventoryScanner(rootProvider), new InventoryReconciler(), stateStore,
+            fileManager, new NoOpStartAtSignInManager(), notifications);
+
+        controller.Initialize();
+
+        TrackedShortcut pending = controller.State.Shortcuts.Single(shortcut => shortcut.Id == scheduled.Id);
+        Assert.AreEqual(ShortcutStatus.Pending, pending.Status);
+        Assert.AreEqual(ShortcutOperation.None, pending.Operation);
+        Assert.IsTrue(File.Exists(shortcutPath));
+        Assert.IsTrue(File.Exists(fileManager.GetRecoveryFilePath(parkedRule)));
+        Assert.HasCount(1, Directory.GetFiles(Path.Combine(data, "Recovery"), "*.url", SearchOption.AllDirectories));
+        DesktopEvent failure = controller.ActivityHistory.Single(activity =>
+            activity.ShortcutId == scheduled.Id
+                && activity.Kind == DesktopEventKind.ActionFailed
+                && activity.Action == DesktopActivityAction.AutoPark);
+        Assert.AreEqual(DesktopEventReason.FileLocked, failure.Reason);
+        Assert.AreEqual(unchecked((int)0x80070020), failure.SystemErrorCode);
+        Assert.IsTrue(controller.ActivityHistory.Any(activity =>
+            activity.ShortcutId == scheduled.Id
+                && activity.Kind == DesktopEventKind.NotificationRequested));
     }
 
     [TestMethod]
@@ -927,7 +1033,13 @@ public sealed class DesktopGuardControllerTests
         Assert.IsFalse(controller.CanAddDesktopShortcut);
 
         await controller.RefreshAsync(CancellationToken.None);
-        Assert.HasCount(0, controller.State.Events);
+        Assert.HasCount(2, controller.State.Events);
+        Assert.IsTrue(controller.State.Events.Any(activity =>
+            activity.Action == DesktopActivityAction.CreateDesktopShortcut
+                && activity.Kind == DesktopEventKind.ActionStarted));
+        Assert.IsTrue(controller.State.Events.Any(activity =>
+            activity.Action == DesktopActivityAction.CreateDesktopShortcut
+                && activity.Kind == DesktopEventKind.ActionSucceeded));
     }
 
     [TestMethod]
@@ -1243,6 +1355,32 @@ public sealed class DesktopGuardControllerTests
         }
     }
 
+    private sealed class FileLockedMoveExecutor : IShortcutMoveExecutor
+    {
+        public Task MoveAsync(
+            string sourcePath,
+            string destinationPath,
+            Guid operationId,
+            ElevatedShortcutOperationRequest elevatedRequest,
+            CancellationToken cancellationToken,
+            bool allowElevation = true,
+            byte[]? expectedSourceContentHash = null)
+        {
+            IOException ioException = new("Simulated sharing violation.", unchecked((int)0x80070020));
+            throw new ShortcutFileOperationException(ShortcutFileOperationFailure.FileLocked, ioException);
+        }
+
+        public Task RetryAsync(
+            string sourcePath,
+            string destinationPath,
+            Guid operationId,
+            ElevatedShortcutOperationRequest elevatedRequest,
+            CancellationToken cancellationToken)
+        {
+            throw new NotSupportedException();
+        }
+    }
+
     private sealed class StagedIoRaceMoveExecutor : IShortcutMoveExecutor
     {
         private bool _raced;
@@ -1335,7 +1473,7 @@ public sealed class DesktopGuardControllerTests
             return _inner.Load();
         }
 
-        public void Save(DesktopGuardState state)
+        public DesktopGuardState Save(DesktopGuardState state)
         {
             _saveCallCount++;
             if (_failingSaveCalls.Remove(_saveCallCount))
@@ -1343,7 +1481,7 @@ public sealed class DesktopGuardControllerTests
                 throw new StateStoreException(StateStoreFailureKind.Unavailable);
             }
 
-            _inner.Save(state);
+            return _inner.Save(state);
         }
 
         public void EnsureRecoveryDirectory()

@@ -149,6 +149,11 @@ internal sealed class DesktopGuardStateStore : IDesktopGuardStateStore
                 return state with { SchemaVersion = DesktopGuardState.CurrentSchemaVersion };
             }
 
+            if (schemaVersion == 9 && DesktopStateValidator.IsValidVersionNine(state))
+            {
+                return state with { SchemaVersion = DesktopGuardState.CurrentSchemaVersion };
+            }
+
             if (schemaVersion != DesktopGuardState.CurrentSchemaVersion || !DesktopStateValidator.IsValid(state))
             {
                 throw new StateStoreException(StateStoreFailureKind.Corrupt);
@@ -174,7 +179,7 @@ internal sealed class DesktopGuardStateStore : IDesktopGuardStateStore
         }
     }
 
-    public void Save(DesktopGuardState state)
+    public DesktopGuardState Save(DesktopGuardState state)
     {
         ArgumentNullException.ThrowIfNull(state);
         if (!DesktopStateValidator.IsValid(state))
@@ -184,6 +189,8 @@ internal sealed class DesktopGuardStateStore : IDesktopGuardStateStore
 
         EnsureDataDirectory();
         EnsureStateFileIsNotReparsePoint();
+
+        state = FitActivityHistory(state);
 
         string temporaryPath = Path.Combine(_dataDirectory, $"state.{Guid.NewGuid():N}.tmp");
         try
@@ -223,6 +230,41 @@ internal sealed class DesktopGuardStateStore : IDesktopGuardStateStore
                 // The temporary file contains only a redundant state serialization.
             }
         }
+
+        return state;
+    }
+
+    private static DesktopGuardState FitActivityHistory(DesktopGuardState state)
+    {
+        if (JsonSerializer.SerializeToUtf8Bytes(state, JsonOptions).Length <= MaximumStateFileLength)
+        {
+            return state;
+        }
+
+        List<DesktopEvent> events = state.Events.OrderBy(item => item.TimestampUtc).ToList();
+        DesktopGuardState withoutHistory = state with { Events = [] };
+        if (JsonSerializer.SerializeToUtf8Bytes(withoutHistory, JsonOptions).Length > MaximumStateFileLength)
+        {
+            throw new StateStoreException(StateStoreFailureKind.TooLarge);
+        }
+
+        int low = 0;
+        int high = events.Count;
+        while (low < high)
+        {
+            int keep = low + (high - low + 1) / 2;
+            DesktopGuardState candidate = state with { Events = events.TakeLast(keep).ToList() };
+            if (JsonSerializer.SerializeToUtf8Bytes(candidate, JsonOptions).Length <= MaximumStateFileLength)
+            {
+                low = keep;
+            }
+            else
+            {
+                high = keep - 1;
+            }
+        }
+
+        return state with { Events = events.TakeLast(low).ToList() };
     }
 
     public void EnsureRecoveryDirectory()

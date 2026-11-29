@@ -8,7 +8,7 @@ internal interface IDesktopGuardStateStore
 
     DesktopGuardState Load();
 
-    void Save(DesktopGuardState state);
+    DesktopGuardState Save(DesktopGuardState state);
 
     void EnsureRecoveryDirectory();
 }

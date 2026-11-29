@@ -58,6 +58,8 @@ internal sealed class DesktopGuardController
 
     public DesktopGuardState State => _state;
 
+    public IReadOnlyList<DesktopEvent> ActivityHistory => _state.Events.ToArray();
+
     public IReadOnlyList<DesktopScanIssue> ScanIssues => _scanIssues;
 
     public Exception? LastFailure => _lastFailure;
@@ -218,8 +220,7 @@ internal sealed class DesktopGuardController
             (DesktopInventorySnapshot inventory, Dictionary<string, ShortcutIdentityReadResult> identities) =
                 EnrichSnapshotWithShortcutIdentities(scanResult.Inventory);
             reconciliation = _reconciler.Reconcile(_state, inventory, nowUtc);
-            _stateStore.Save(reconciliation.State);
-            _state = reconciliation.State;
+            _state = _stateStore.Save(reconciliation.State);
             _inventory = inventory;
             autoParkingFailures = await AutoParkDueShortcutsAsync(identities, nowUtc, cancellationToken)
                 .ConfigureAwait(false);
@@ -257,7 +258,11 @@ internal sealed class DesktopGuardController
         StateChanged?.Invoke();
         if (showNotifications && reconciliation is not null)
         {
-            ShowNewItemNotifications(reconciliation, autoParkingFailures, removedDuplicates);
+            await ShowNewItemNotificationsAsync(
+                reconciliation,
+                autoParkingFailures,
+                removedDuplicates,
+                cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -267,9 +272,14 @@ internal sealed class DesktopGuardController
         try
         {
             EnsureManageableShortcut(shortcutId);
+            TrackedShortcut shortcut = FindShortcut(shortcutId);
             DesktopGuardState updated = ShortcutStateTransitions.Approve(_state, shortcutId);
-            _stateStore.Save(updated);
-            _state = updated;
+            SaveWithActivity(
+                updated,
+                shortcut,
+                DesktopEventKind.ActionSucceeded,
+                DesktopActivityAction.Approve,
+                DesktopEventOutcome.Succeeded);
             _lastFailure = null;
         }
         catch (Exception exception)
@@ -292,6 +302,7 @@ internal sealed class DesktopGuardController
     public async Task RenameAsync(Guid shortcutId, string baseName, CancellationToken cancellationToken)
     {
         await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        bool started = false;
         try
         {
             EnsureManageableShortcut(shortcutId);
@@ -301,22 +312,31 @@ internal sealed class DesktopGuardController
             bool isHidden = _fileManager.IsHidden(shortcut);
             DesktopGuardState prepared = ShortcutStateTransitions.SetHidden(_state, shortcutId, isHidden);
             DesktopGuardState pending = ShortcutStateTransitions.BeginRename(prepared, shortcutId, targetName);
-            _stateStore.Save(pending);
-            _state = pending;
+            SaveWithActivity(
+                pending,
+                shortcut,
+                DesktopEventKind.ActionStarted,
+                DesktopActivityAction.Rename,
+                DesktopEventOutcome.Started);
+            started = true;
 
             try
             {
                 await _fileManager.RenameAsync(FindShortcut(pending, shortcutId), cancellationToken)
                     .ConfigureAwait(false);
                 DesktopGuardState completed = ShortcutStateTransitions.CompleteRename(_state, shortcutId);
-                _stateStore.Save(completed);
-                _state = completed;
+                SaveWithActivity(
+                    completed,
+                    FindShortcut(completed, shortcutId),
+                    DesktopEventKind.ActionSucceeded,
+                    DesktopActivityAction.Rename,
+                    DesktopEventOutcome.Succeeded);
                 _unresolvedOperationIds.TryRemove(shortcutId, out _);
                 _lastFailure = null;
             }
-            catch
+            catch (Exception exception)
             {
-                if (TryReconcileFailedOperation(shortcutId) != PendingOperationResolution.OperationMovedFile)
+                if (TryReconcileFailedOperation(shortcutId, exception) != PendingOperationResolution.OperationMovedFile)
                 {
                     throw;
                 }
@@ -324,6 +344,11 @@ internal sealed class DesktopGuardController
         }
         catch (Exception exception)
         {
+            if (!started && exception is not OperationCanceledException)
+            {
+                TrySavePreflightFailure(shortcutId, DesktopActivityAction.Rename, exception);
+            }
+
             if (exception is not OperationCanceledException)
             {
                 _lastFailure = exception;
@@ -345,23 +370,32 @@ internal sealed class DesktopGuardController
         try
         {
             EnsureManageableShortcut(shortcutId);
+            TrackedShortcut shortcut = FindShortcut(shortcutId);
             DesktopGuardState pending = ShortcutStateTransitions.BeginDelete(_state, shortcutId);
-            _stateStore.Save(pending);
-            _state = pending;
+            SaveWithActivity(
+                pending,
+                shortcut,
+                DesktopEventKind.ActionStarted,
+                DesktopActivityAction.Delete,
+                DesktopEventOutcome.Started);
 
             try
             {
                 await _fileManager.DeleteAsync(FindShortcut(pending, shortcutId), cancellationToken)
                     .ConfigureAwait(false);
                 DesktopGuardState completed = ShortcutStateTransitions.CompleteDelete(_state, shortcutId);
-                _stateStore.Save(completed);
-                _state = completed;
+                SaveWithActivity(
+                    completed,
+                    shortcut,
+                    DesktopEventKind.ActionSucceeded,
+                    DesktopActivityAction.Delete,
+                    DesktopEventOutcome.Succeeded);
                 _unresolvedOperationIds.TryRemove(shortcutId, out _);
                 _lastFailure = null;
             }
-            catch
+            catch (Exception exception)
             {
-                if (TryReconcileFailedOperation(shortcutId) != PendingOperationResolution.OperationMovedFile)
+                if (TryReconcileFailedOperation(shortcutId, exception) != PendingOperationResolution.OperationMovedFile)
                 {
                     throw;
                 }
@@ -390,10 +424,30 @@ internal sealed class DesktopGuardController
         try
         {
             EnsureManageableShortcut(shortcutId);
-            await _fileManager.MakeVisibleAsync(FindShortcut(shortcutId), cancellationToken).ConfigureAwait(false);
+            TrackedShortcut shortcut = FindShortcut(shortcutId);
+            SaveWithActivity(
+                _state,
+                shortcut,
+                DesktopEventKind.ActionStarted,
+                DesktopActivityAction.MakeVisible,
+                DesktopEventOutcome.Started);
+            try
+            {
+                await _fileManager.MakeVisibleAsync(shortcut, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                TrySaveActivityFailure(_state, shortcut, DesktopActivityAction.MakeVisible, exception);
+                throw;
+            }
+
             DesktopGuardState updated = ShortcutStateTransitions.SetHidden(_state, shortcutId, false);
-            _stateStore.Save(updated);
-            _state = updated;
+            SaveWithActivity(
+                updated,
+                shortcut,
+                DesktopEventKind.ActionSucceeded,
+                DesktopActivityAction.MakeVisible,
+                DesktopEventOutcome.Succeeded);
             _lastFailure = null;
         }
         catch (Exception exception)
@@ -419,7 +473,29 @@ internal sealed class DesktopGuardController
         try
         {
             EnsureManageableShortcut(shortcutId);
-            _fileManager.OpenProperties(FindShortcut(shortcutId));
+            TrackedShortcut shortcut = FindShortcut(shortcutId);
+            SaveWithActivity(
+                _state,
+                shortcut,
+                DesktopEventKind.ActionStarted,
+                DesktopActivityAction.OpenProperties,
+                DesktopEventOutcome.Started);
+            try
+            {
+                _fileManager.OpenProperties(shortcut);
+            }
+            catch (Exception exception)
+            {
+                TrySaveActivityFailure(_state, shortcut, DesktopActivityAction.OpenProperties, exception);
+                throw;
+            }
+
+            SaveWithActivity(
+                _state,
+                shortcut,
+                DesktopEventKind.ActionSucceeded,
+                DesktopActivityAction.OpenProperties,
+                DesktopEventOutcome.Succeeded);
             _lastFailure = null;
         }
         catch (Exception exception)
@@ -454,8 +530,7 @@ internal sealed class DesktopGuardController
                     startAtSignIn),
                 startMinimized);
             _startAtSignInManager.SetEnabled(updated.StartAtSignIn, updated.StartMinimized);
-            _stateStore.Save(updated);
-            _state = updated;
+            _state = _stateStore.Save(updated);
             _startupFailure = null;
             _lastFailure = null;
         }
@@ -500,8 +575,13 @@ internal sealed class DesktopGuardController
                 DesktopShortcutCreator.LinkName);
             Guid shortcutId = pending.Shortcuts[^1].Id;
             stateMayHaveChanged = true;
-            _stateStore.Save(pending);
-            _state = pending;
+            TrackedShortcut creatingShortcut = FindShortcut(pending, shortcutId);
+            SaveWithActivity(
+                pending,
+                creatingShortcut,
+                DesktopEventKind.ActionStarted,
+                DesktopActivityAction.CreateDesktopShortcut,
+                DesktopEventOutcome.Started);
 
             try
             {
@@ -514,18 +594,21 @@ internal sealed class DesktopGuardController
                             _state,
                             shortcutId,
                             contentHash);
-                        _stateStore.Save(hashed);
-                        _state = hashed;
+                        _state = _stateStore.Save(hashed);
                     });
                 DesktopGuardState completed = ShortcutStateTransitions.CompleteCreation(_state, shortcutId);
-                _stateStore.Save(completed);
-                _state = completed;
+                SaveWithActivity(
+                    completed,
+                    FindShortcut(completed, shortcutId),
+                    DesktopEventKind.ActionSucceeded,
+                    DesktopActivityAction.CreateDesktopShortcut,
+                    DesktopEventOutcome.Succeeded);
                 _unresolvedOperationIds.TryRemove(shortcutId, out _);
                 _lastFailure = null;
             }
-            catch
+            catch (Exception exception)
             {
-                if (TryReconcileFailedOperation(shortcutId) != PendingOperationResolution.OperationMovedFile)
+                if (TryReconcileFailedOperation(shortcutId, exception) != PendingOperationResolution.OperationMovedFile)
                 {
                     throw;
                 }
@@ -550,14 +633,21 @@ internal sealed class DesktopGuardController
     {
         int removedDuplicates = 0;
         await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        bool started = false;
         try
         {
             EnsureManageableShortcut(shortcutId);
-            bool isHidden = _fileManager.IsHidden(FindShortcut(shortcutId));
+            TrackedShortcut originalShortcut = FindShortcut(shortcutId);
+            bool isHidden = _fileManager.IsHidden(originalShortcut);
             DesktopGuardState prepared = ShortcutStateTransitions.SetHidden(_state, shortcutId, isHidden);
             DesktopGuardState pending = ShortcutStateTransitions.BeginParking(prepared, shortcutId, Guid.NewGuid());
-            _stateStore.Save(pending);
-            _state = pending;
+            SaveWithActivity(
+                pending,
+                originalShortcut,
+                DesktopEventKind.ActionStarted,
+                DesktopActivityAction.Park,
+                DesktopEventOutcome.Started);
+            started = true;
 
             try
             {
@@ -568,14 +658,18 @@ internal sealed class DesktopGuardController
                     _state,
                     shortcutId,
                     identityHash);
-                _stateStore.Save(completed);
-                _state = completed;
+                SaveWithActivity(
+                    completed,
+                    FindShortcut(completed, shortcutId),
+                    DesktopEventKind.ActionSucceeded,
+                    DesktopActivityAction.Park,
+                    DesktopEventOutcome.Succeeded);
                 _unresolvedOperationIds.TryRemove(shortcutId, out _);
                 _lastFailure = null;
             }
-            catch
+            catch (Exception exception)
             {
-                if (TryReconcileFailedOperation(shortcutId) != PendingOperationResolution.OperationMovedFile)
+                if (TryReconcileFailedOperation(shortcutId, exception) != PendingOperationResolution.OperationMovedFile)
                 {
                     throw;
                 }
@@ -585,6 +679,11 @@ internal sealed class DesktopGuardController
         }
         catch (Exception exception)
         {
+            if (!started && exception is not OperationCanceledException)
+            {
+                TrySavePreflightFailure(shortcutId, DesktopActivityAction.Park, exception);
+            }
+
             _lastFailure = exception;
             throw;
         }
@@ -603,34 +702,44 @@ internal sealed class DesktopGuardController
     public async Task RestoreAsync(Guid shortcutId, CancellationToken cancellationToken)
     {
         await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        bool started = false;
         try
         {
             EnsureManageableShortcut(shortcutId);
             TrackedShortcut shortcutToRestore = FindShortcut(_state, shortcutId);
             string targetName = _fileManager.GetRestoreTargetName(shortcutToRestore);
             DesktopGuardState pending = ShortcutStateTransitions.BeginRestore(_state, shortcutId, targetName);
-            _stateStore.Save(pending);
-            _state = pending;
+            SaveWithActivity(
+                pending,
+                shortcutToRestore,
+                DesktopEventKind.ActionStarted,
+                DesktopActivityAction.Restore,
+                DesktopEventOutcome.Started);
+            started = true;
 
             try
             {
                 await _fileManager.RestoreAsync(FindShortcut(pending, shortcutId), cancellationToken)
                     .ConfigureAwait(false);
                 DesktopGuardState completed = ShortcutStateTransitions.CompleteRestore(_state, shortcutId);
-                _stateStore.Save(completed);
-                _state = completed;
+                SaveWithActivity(
+                    completed,
+                    FindShortcut(completed, shortcutId),
+                    DesktopEventKind.ActionSucceeded,
+                    DesktopActivityAction.Restore,
+                    DesktopEventOutcome.Succeeded);
                 _unresolvedOperationIds.TryRemove(shortcutId, out _);
                 _lastFailure = null;
             }
             catch (ShortcutFileOperationException exception)
                 when (exception.Failure == ShortcutFileOperationFailure.DestinationConflict)
             {
-                CancelDesktopOperationAfterDestinationConflict(shortcutId);
+                CancelDesktopOperationAfterDestinationConflict(shortcutId, exception);
                 throw;
             }
-            catch
+            catch (Exception exception)
             {
-                if (TryReconcileFailedOperation(shortcutId) != PendingOperationResolution.OperationMovedFile)
+                if (TryReconcileFailedOperation(shortcutId, exception) != PendingOperationResolution.OperationMovedFile)
                 {
                     throw;
                 }
@@ -638,6 +747,11 @@ internal sealed class DesktopGuardController
         }
         catch (Exception exception)
         {
+            if (!started && exception is not OperationCanceledException)
+            {
+                TrySavePreflightFailure(shortcutId, DesktopActivityAction.Restore, exception);
+            }
+
             _lastFailure = exception;
             throw;
         }
@@ -655,6 +769,7 @@ internal sealed class DesktopGuardController
         CancellationToken cancellationToken)
     {
         await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        bool started = false;
         try
         {
             EnsureManageableShortcut(shortcutId);
@@ -683,28 +798,40 @@ internal sealed class DesktopGuardController
                 destinationRootKind,
                 targetRoot.RootPath,
                 targetName);
-            _stateStore.Save(pending);
-            _state = pending;
+            DesktopActivityAction moveAction = destinationRootKind == DesktopRootKind.Public
+                ? DesktopActivityAction.MoveToPublicDesktop
+                : DesktopActivityAction.MoveToUserDesktop;
+            SaveWithActivity(
+                pending,
+                shortcutToMove,
+                DesktopEventKind.ActionStarted,
+                moveAction,
+                DesktopEventOutcome.Started);
+            started = true;
 
             try
             {
                 await _fileManager.MoveBetweenDesktopsAsync(FindShortcut(pending, shortcutId), cancellationToken)
                     .ConfigureAwait(false);
                 DesktopGuardState completed = ShortcutStateTransitions.CompleteMove(_state, shortcutId);
-                _stateStore.Save(completed);
-                _state = completed;
+                SaveWithActivity(
+                    completed,
+                    FindShortcut(completed, shortcutId),
+                    DesktopEventKind.ActionSucceeded,
+                    moveAction,
+                    DesktopEventOutcome.Succeeded);
                 _unresolvedOperationIds.TryRemove(shortcutId, out _);
                 _lastFailure = null;
             }
             catch (ShortcutFileOperationException exception)
                 when (exception.Failure == ShortcutFileOperationFailure.DestinationConflict)
             {
-                CancelDesktopOperationAfterDestinationConflict(shortcutId);
+                CancelDesktopOperationAfterDestinationConflict(shortcutId, exception);
                 throw;
             }
-            catch
+            catch (Exception exception)
             {
-                if (TryReconcileFailedOperation(shortcutId) != PendingOperationResolution.OperationMovedFile)
+                if (TryReconcileFailedOperation(shortcutId, exception) != PendingOperationResolution.OperationMovedFile)
                 {
                     throw;
                 }
@@ -712,6 +839,14 @@ internal sealed class DesktopGuardController
         }
         catch (Exception exception)
         {
+            if (!started && exception is not OperationCanceledException && Enum.IsDefined(destinationRootKind))
+            {
+                TrySavePreflightFailure(shortcutId,
+                    destinationRootKind == DesktopRootKind.Public
+                        ? DesktopActivityAction.MoveToPublicDesktop : DesktopActivityAction.MoveToUserDesktop,
+                    exception);
+            }
+
             _lastFailure = exception;
             throw;
         }
@@ -746,6 +881,13 @@ internal sealed class DesktopGuardController
                 return;
             }
 
+            DesktopActivityAction retryAction = GetActivityAction(pendingShortcut);
+            SaveWithActivity(
+                _state,
+                pendingShortcut,
+                DesktopEventKind.ActionStarted,
+                retryAction,
+                DesktopEventOutcome.Started);
             await _fileManager.RetryPendingOperationAsync(
                 pendingShortcut,
                 cancellationToken,
@@ -755,8 +897,7 @@ internal sealed class DesktopGuardController
                         _state,
                         shortcutId,
                         contentHash);
-                    _stateStore.Save(hashed);
-                    _state = hashed;
+                    _state = _stateStore.Save(hashed);
                 }).ConfigureAwait(false);
             DesktopGuardState completed = pendingShortcut.Operation switch
             {
@@ -769,8 +910,14 @@ internal sealed class DesktopGuardController
                     ShortcutStateTransitions.CompleteDelete(_state, shortcutId),
                 _ => throw new ShortcutFileOperationException(ShortcutFileOperationFailure.InvalidState),
             };
-            _stateStore.Save(completed);
-            _state = completed;
+            TrackedShortcut completedShortcut = completed.Shortcuts.FirstOrDefault(item => item.Id == shortcutId)
+                ?? pendingShortcut;
+            SaveWithActivity(
+                completed,
+                completedShortcut,
+                DesktopEventKind.ActionSucceeded,
+                retryAction,
+                DesktopEventOutcome.Succeeded);
             _unresolvedOperationIds.TryRemove(shortcutId, out _);
             _lastFailure = null;
         }
@@ -778,9 +925,9 @@ internal sealed class DesktopGuardController
             when (exception.Failure == ShortcutFileOperationFailure.DestinationConflict)
         {
             _lastFailure = exception;
-            if (!CancelDesktopOperationAfterDestinationConflict(shortcutId))
+            if (!CancelDesktopOperationAfterDestinationConflict(shortcutId, exception))
             {
-                _ = TryReconcileFailedOperation(shortcutId);
+                _ = TryReconcileFailedOperation(shortcutId, exception);
             }
 
             throw;
@@ -790,7 +937,7 @@ internal sealed class DesktopGuardController
             _lastFailure = exception;
             if (exception is not OperationCanceledException)
             {
-                _ = TryReconcileFailedOperation(shortcutId);
+                _ = TryReconcileFailedOperation(shortcutId, exception);
             }
 
             throw;
@@ -820,14 +967,21 @@ internal sealed class DesktopGuardController
                 or ShortcutOperation.DeletingPermanently
                 or ShortcutOperation.RemovingRecoveryDuplicate).ToArray())
         {
+            DesktopActivityAction action = GetActivityAction(shortcut);
+            Guid? relatedShortcutId = GetRelatedShortcutId(shortcut.Id);
             PendingOperationResolution resolution;
             try
             {
                 resolution = _fileManager.ResolveInterruptedOperation(shortcut);
             }
-            catch (ShortcutFileOperationException)
+            catch (Exception exception) when (exception is ShortcutFileOperationException
+                or IOException
+                or UnauthorizedAccessException
+                or System.Security.SecurityException)
             {
                 _unresolvedOperationIds.TryAdd(shortcut.Id, 0);
+                TryRecordNeedsRecovery(shortcut, action, exception, relatedShortcutId);
+                working = _state;
                 continue;
             }
 
@@ -835,12 +989,33 @@ internal sealed class DesktopGuardController
 
             if (recovered is not null)
             {
-                _stateStore.Save(recovered);
-                working = recovered;
+                TrackedShortcut eventShortcut = recovered.Shortcuts.FirstOrDefault(item => item.Id == shortcut.Id)
+                    ?? shortcut;
+                DesktopEventKind kind = resolution == PendingOperationResolution.OperationMovedFile
+                    ? DesktopEventKind.ActionSucceeded
+                    : DesktopEventKind.ActionFailed;
+                DesktopEventOutcome outcome = resolution == PendingOperationResolution.OperationMovedFile
+                    ? DesktopEventOutcome.Succeeded
+                    : DesktopEventOutcome.Failed;
+                SaveWithActivity(
+                    recovered,
+                    eventShortcut,
+                    kind,
+                    action,
+                    outcome,
+                    DesktopEventReason.OperationInterrupted,
+                    relatedShortcutId: relatedShortcutId);
+                working = _state;
             }
             else
             {
                 _unresolvedOperationIds.TryAdd(shortcut.Id, 0);
+                TryRecordNeedsRecovery(
+                    shortcut,
+                    action,
+                    new ShortcutFileOperationException(ShortcutFileOperationFailure.AmbiguousRecovery),
+                    relatedShortcutId);
+                working = _state;
             }
         }
 
@@ -901,22 +1076,33 @@ internal sealed class DesktopGuardController
         int removed = 0;
         foreach ((Guid duplicateId, Guid keeperId) in RecoveryDuplicatePolicy.FindDuplicates(_state.Shortcuts, snapshots))
         {
+            TrackedShortcut duplicate = FindShortcut(_state, duplicateId);
             DesktopGuardState pending = ShortcutStateTransitions.BeginRecoveryDuplicateRemoval(_state, duplicateId, keeperId);
-            _stateStore.Save(pending);
-            _state = pending;
+            SaveWithActivity(
+                pending,
+                duplicate,
+                DesktopEventKind.ActionStarted,
+                DesktopActivityAction.RemoveRecoveryDuplicate,
+                DesktopEventOutcome.Started,
+                relatedShortcutId: keeperId);
             try
             {
                 _fileManager.RemoveRecoveryDuplicate(FindShortcut(duplicateId), identities[duplicateId],
                     FindShortcut(keeperId), identities[keeperId]);
                 DesktopGuardState completed = ShortcutStateTransitions.CompleteDelete(_state, duplicateId);
-                _stateStore.Save(completed);
-                _state = completed;
+                SaveWithActivity(
+                    completed,
+                    duplicate,
+                    DesktopEventKind.ActionSucceeded,
+                    DesktopActivityAction.RemoveRecoveryDuplicate,
+                    DesktopEventOutcome.Succeeded,
+                    relatedShortcutId: keeperId);
                 _unresolvedOperationIds.TryRemove(duplicateId, out _);
                 removed++;
             }
             catch (Exception exception) when (IsExpectedIdentityReadException(exception))
             {
-                if (TryReconcileFailedOperation(duplicateId) == PendingOperationResolution.OperationMovedFile)
+                if (TryReconcileFailedOperation(duplicateId, exception) == PendingOperationResolution.OperationMovedFile)
                 {
                     removed++;
                 }
@@ -971,8 +1157,7 @@ internal sealed class DesktopGuardController
 
         if (!ReferenceEquals(updated, _state))
         {
-            _stateStore.Save(updated);
-            _state = updated;
+            _state = _stateStore.Save(updated);
         }
     }
 
@@ -1079,30 +1264,53 @@ internal sealed class DesktopGuardController
                      .ToArray())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (scheduled.AutoParkingSinceUtc is not DateTimeOffset sinceUtc
-                || !identities.TryGetValue(scheduled.OriginalPath, out ShortcutIdentityReadResult? identity)
-                || scheduled.ShortcutIdentityHash is not { Length: 32 } expectedIdentity
-                || !expectedIdentity.AsSpan().SequenceEqual(identity.IdentityHash)
-                || !HasMatchingParkedRule(_state, scheduled))
+            if (scheduled.AutoParkingSinceUtc is null)
             {
+                RecordAutoParkingDeferred(scheduled, DesktopEventReason.OperationInterrupted);
                 continue;
             }
 
             DesktopRootSnapshot? root = _inventory.Roots.FirstOrDefault(item =>
-                item.RootKind == scheduled.RootKind
-                    && item.IsComplete
-                    && PathsEqual(item.RootPath, scheduled.RootPath));
-            if (root is null || !root.Entries.Any(entry => PathsEqual(entry.Path, scheduled.OriginalPath)))
+                item.RootKind == scheduled.RootKind && PathsEqual(item.RootPath, scheduled.RootPath));
+            if (root is null || !root.IsComplete)
             {
+                RecordAutoParkingDeferred(scheduled, DesktopEventReason.RootIncomplete);
                 continue;
             }
 
+            if (!identities.TryGetValue(scheduled.OriginalPath, out ShortcutIdentityReadResult? identity)
+                || scheduled.ShortcutIdentityHash is not { Length: 32 } expectedIdentity
+                || !expectedIdentity.AsSpan().SequenceEqual(identity.IdentityHash))
+            {
+                RecordAutoParkingDeferred(scheduled,
+                    identity is null ? DesktopEventReason.IdentityUnavailable : DesktopEventReason.SourceChanged);
+                continue;
+            }
+
+            if (!HasMatchingParkedRule(_state, scheduled))
+            {
+                RecordAutoParkingDeferred(scheduled, DesktopEventReason.MatchingParkedRuleUnavailable);
+                continue;
+            }
+
+            if (!root.Entries.Any(entry => PathsEqual(entry.Path, scheduled.OriginalPath)))
+            {
+                RecordAutoParkingDeferred(scheduled, DesktopEventReason.SourceMissing);
+                continue;
+            }
+
+            Guid? matchedParkedShortcutId = FindMatchingParkedRuleId(_state, scheduled);
             DesktopGuardState pending = ShortcutStateTransitions.BeginAutomaticParking(
                 _state,
                 scheduled.Id,
                 Guid.NewGuid());
-            _stateStore.Save(pending);
-            _state = pending;
+            SaveWithActivity(
+                pending,
+                scheduled,
+                DesktopEventKind.ActionStarted,
+                DesktopActivityAction.AutoPark,
+                DesktopEventOutcome.Started,
+                relatedShortcutId: matchedParkedShortcutId);
 
             try
             {
@@ -1116,13 +1324,18 @@ internal sealed class DesktopGuardController
                     _state,
                     scheduled.Id,
                     recoveryIdentityHash);
-                _stateStore.Save(completed);
-                _state = completed;
+                SaveWithActivity(
+                    completed,
+                    FindShortcut(completed, scheduled.Id),
+                    DesktopEventKind.ActionSucceeded,
+                    DesktopActivityAction.AutoPark,
+                    DesktopEventOutcome.Succeeded,
+                    relatedShortcutId: matchedParkedShortcutId);
                 _unresolvedOperationIds.TryRemove(scheduled.Id, out _);
             }
             catch (Exception exception)
             {
-                PendingOperationResolution resolution = TryReconcileFailedOperation(scheduled.Id);
+                PendingOperationResolution resolution = TryReconcileFailedOperation(scheduled.Id, exception);
                 if (resolution == PendingOperationResolution.OperationDidNotMoveFile)
                 {
                     TrackedShortcut pendingShortcut = FindShortcut(scheduled.Id);
@@ -1157,13 +1370,38 @@ internal sealed class DesktopGuardController
 
     private static bool HasMatchingParkedRule(DesktopGuardState state, TrackedShortcut scheduled)
     {
-        return state.Shortcuts.Any(rule => rule.Status == ShortcutStatus.Parked
+        return FindMatchingParkedRuleId(state, scheduled) is not null;
+    }
+
+    private static Guid? FindMatchingParkedRuleId(DesktopGuardState state, TrackedShortcut scheduled)
+    {
+        return state.Shortcuts.FirstOrDefault(rule => rule.Status == ShortcutStatus.Parked
             && rule.Operation == ShortcutOperation.None
             && rule.RootKind == scheduled.RootKind
             && PathsEqual(rule.RootPath, scheduled.RootPath)
             && rule.ShortcutIdentityHash is { Length: 32 } ruleHash
             && scheduled.ShortcutIdentityHash is { Length: 32 } scheduledHash
-            && ruleHash.AsSpan().SequenceEqual(scheduledHash));
+            && ruleHash.AsSpan().SequenceEqual(scheduledHash))?.Id;
+    }
+
+    private void RecordAutoParkingDeferred(TrackedShortcut scheduled, DesktopEventReason reason)
+    {
+        DesktopEvent? lastForShortcut = _state.Events.LastOrDefault(item => item.ShortcutId == scheduled.Id);
+        if (lastForShortcut is { Kind: DesktopEventKind.AutoParkingDeferred } lastDeferred
+            && lastDeferred.Reason == reason)
+        {
+            return;
+        }
+
+        TrackedShortcut current = FindShortcut(_state, scheduled.Id);
+        SaveWithActivity(
+            _state,
+            current,
+            DesktopEventKind.AutoParkingDeferred,
+            DesktopActivityAction.AutoPark,
+            DesktopEventOutcome.Deferred,
+            reason,
+            relatedShortcutId: FindMatchingParkedRuleId(_state, current));
     }
 
     private static bool IsExpectedIdentityReadException(Exception exception)
@@ -1176,10 +1414,11 @@ internal sealed class DesktopGuardController
             or System.Runtime.InteropServices.COMException;
     }
 
-    private void ShowNewItemNotifications(
+    private async Task ShowNewItemNotificationsAsync(
         InventoryReconciliation reconciliation,
         IReadOnlyList<TrackedShortcut> autoParkingFailures,
-        int removedDuplicates)
+        int removedDuplicates,
+        CancellationToken cancellationToken)
     {
         // Windows may suppress notifications. The pending list and Public Desktop list remain authoritative.
         int shown = 0;
@@ -1195,6 +1434,7 @@ internal sealed class DesktopGuardController
                 return;
             }
 
+            await RecordNotificationRequestedAsync(shortcut, cancellationToken).ConfigureAwait(false);
             _notifications.ShowNewShortcut(shortcut, shortcut.Name, isPublic: false);
         }
 
@@ -1205,6 +1445,7 @@ internal sealed class DesktopGuardController
                 return;
             }
 
+            await RecordNotificationRequestedAsync(shortcut, cancellationToken).ConfigureAwait(false);
             _notifications.ShowNewShortcut(shortcut, shortcut.Name, isPublic: true);
         }
 
@@ -1215,6 +1456,7 @@ internal sealed class DesktopGuardController
                 return;
             }
 
+            await RecordNotificationRequestedAsync(shortcut, cancellationToken).ConfigureAwait(false);
             _notifications.ShowNewShortcut(
                 shortcut,
                 shortcut.Name,
@@ -1222,36 +1464,296 @@ internal sealed class DesktopGuardController
         }
     }
 
-    private PendingOperationResolution TryReconcileFailedOperation(Guid shortcutId)
+    private async Task RecordNotificationRequestedAsync(
+        TrackedShortcut shortcut,
+        CancellationToken cancellationToken)
     {
+        await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            TrackedShortcut shortcut = FindShortcut(shortcutId);
-            PendingOperationResolution resolution = _fileManager.ResolveInterruptedOperation(shortcut);
+            TrackedShortcut current = _state.Shortcuts.FirstOrDefault(item => item.Id == shortcut.Id) ?? shortcut;
+            try
+            {
+                SaveWithActivity(
+                    _state,
+                    current,
+                    DesktopEventKind.NotificationRequested,
+                    action: null,
+                    outcome: DesktopEventOutcome.None);
+            }
+            catch (Exception exception)
+            {
+                _lastFailure = exception;
+            }
+        }
+        finally
+        {
+            _stateGate.Release();
+        }
+    }
+
+    private PendingOperationResolution TryReconcileFailedOperation(Guid shortcutId, Exception? failure = null)
+    {
+        TrackedShortcut? operationShortcut = null;
+        DesktopActivityAction action = DesktopActivityAction.Park;
+        try
+        {
+            operationShortcut = FindShortcut(shortcutId);
+            action = GetActivityAction(operationShortcut);
+            Guid? relatedShortcutId = GetRelatedShortcutId(operationShortcut.Id);
+            PendingOperationResolution resolution = _fileManager.ResolveInterruptedOperation(operationShortcut);
             DesktopGuardState? reconciled = ApplyOperationResolution(_state, shortcutId, resolution);
             if (reconciled is null)
             {
                 _unresolvedOperationIds.TryAdd(shortcutId, 0);
+                TryRecordNeedsRecovery(operationShortcut, action, failure, relatedShortcutId);
                 return PendingOperationResolution.Ambiguous;
             }
 
-            _stateStore.Save(reconciled);
-            _state = reconciled;
+            TrackedShortcut eventShortcut = reconciled.Shortcuts.FirstOrDefault(item => item.Id == shortcutId)
+                ?? operationShortcut;
+            DesktopEventKind eventKind = resolution == PendingOperationResolution.OperationMovedFile
+                ? DesktopEventKind.ActionSucceeded
+                : DesktopEventKind.ActionFailed;
+            DesktopEventOutcome outcome = resolution == PendingOperationResolution.OperationMovedFile
+                ? DesktopEventOutcome.Succeeded
+                : DesktopEventOutcome.Failed;
+            DesktopEventReason reason = resolution == PendingOperationResolution.OperationMovedFile
+                ? DesktopEventReason.None
+                : failure is null ? DesktopEventReason.OperationInterrupted : GetActivityReason(failure);
+            SaveWithActivity(
+                reconciled,
+                eventShortcut,
+                eventKind,
+                action,
+                outcome,
+                reason,
+                failure,
+                relatedShortcutId);
             _unresolvedOperationIds.TryRemove(shortcutId, out _);
             _lastFailure = null;
             return resolution;
         }
-        catch (Exception)
+        catch (Exception resolutionFailure)
         {
             // Keep the durable operation intent if its file state or new state cannot be saved safely.
             _unresolvedOperationIds.TryAdd(shortcutId, 0);
+            if (operationShortcut is not null)
+            {
+                TryRecordNeedsRecovery(operationShortcut, action,
+                    failure ?? resolutionFailure,
+                    GetRelatedShortcutId(operationShortcut.Id));
+            }
+
             return PendingOperationResolution.Ambiguous;
         }
     }
 
-    private bool CancelDesktopOperationAfterDestinationConflict(Guid shortcutId)
+    private void TryRecordNeedsRecovery(
+        TrackedShortcut shortcut,
+        DesktopActivityAction action,
+        Exception? failure,
+        Guid? relatedShortcutId = null)
+    {
+        try
+        {
+            SaveWithActivity(
+                _state,
+                shortcut,
+                DesktopEventKind.NeedsRecovery,
+                action,
+                DesktopEventOutcome.Unresolved,
+                failure is null ? DesktopEventReason.OperationInterrupted : GetActivityReason(failure),
+                failure,
+                relatedShortcutId);
+        }
+        catch (Exception)
+        {
+            // The durable operation intent remains authoritative if history cannot be saved.
+        }
+    }
+
+    private void SaveWithActivity(
+        DesktopGuardState state,
+        TrackedShortcut shortcut,
+        DesktopEventKind kind,
+        DesktopActivityAction? action,
+        DesktopEventOutcome outcome,
+        DesktopEventReason reason = DesktopEventReason.None,
+        Exception? failure = null,
+        Guid? relatedShortcutId = null)
+    {
+        TrackedShortcut? currentShortcut = state.Shortcuts.FirstOrDefault(item => item.Id == shortcut.Id);
+        ShortcutStatus? status = currentShortcut?.Status;
+        if (status is null && kind != DesktopEventKind.ActionSucceeded)
+        {
+            status = shortcut.Status;
+        }
+
+        DesktopEvent activity = new(
+            shortcut.Name,
+            shortcut.OriginalPath,
+            DateTimeOffset.UtcNow,
+            kind,
+            outcome,
+            reason,
+            action,
+            GetActivityOperation(state, shortcut.Id, kind, action),
+            status,
+            shortcut.RootKind,
+            shortcut.Id,
+            relatedShortcutId,
+            GetSystemErrorCode(failure));
+        DesktopGuardState updated = DesktopActivityHistory.Append(state, activity);
+        _state = _stateStore.Save(updated);
+    }
+
+    private static ShortcutOperation? GetActivityOperation(
+        DesktopGuardState state,
+        Guid shortcutId,
+        DesktopEventKind kind,
+        DesktopActivityAction? action)
+    {
+        ShortcutOperation? currentOperation = state.Shortcuts.FirstOrDefault(item => item.Id == shortcutId)?.Operation;
+        if (currentOperation is ShortcutOperation operation && operation != ShortcutOperation.None)
+        {
+            return operation;
+        }
+
+        if (kind is not (DesktopEventKind.ActionSucceeded or DesktopEventKind.ActionFailed or DesktopEventKind.NeedsRecovery)
+            || action is null)
+        {
+            return null;
+        }
+
+        return state.Events.LastOrDefault(item => item.ShortcutId == shortcutId
+            && item.Kind == DesktopEventKind.ActionStarted
+            && item.Action == action)?.Operation;
+    }
+
+    private Guid? GetRelatedShortcutId(Guid shortcutId)
+    {
+        return _state.Events.LastOrDefault(item => item.ShortcutId == shortcutId
+            && item.RelatedShortcutId is not null)?.RelatedShortcutId;
+    }
+
+    private static DesktopEventReason GetActivityReason(Exception exception)
+    {
+        if (exception is ShortcutFileOperationException fileException)
+        {
+            return fileException.Failure switch
+            {
+                ShortcutFileOperationFailure.SourceChanged => DesktopEventReason.SourceChanged,
+                ShortcutFileOperationFailure.SourceMissing => DesktopEventReason.SourceMissing,
+                ShortcutFileOperationFailure.FileNotStable => DesktopEventReason.FileNotStable,
+                ShortcutFileOperationFailure.AccessDenied => DesktopEventReason.AccessDenied,
+                ShortcutFileOperationFailure.FileLocked => DesktopEventReason.FileLocked,
+                ShortcutFileOperationFailure.InvalidState => DesktopEventReason.InvalidState,
+                ShortcutFileOperationFailure.InvalidPath => DesktopEventReason.InvalidPath,
+                ShortcutFileOperationFailure.DestinationConflict => DesktopEventReason.DestinationConflict,
+                ShortcutFileOperationFailure.RecoveryUnavailable => DesktopEventReason.RecoveryUnavailable,
+                ShortcutFileOperationFailure.AmbiguousRecovery => DesktopEventReason.AmbiguousRecovery,
+                ShortcutFileOperationFailure.IoFailure => DesktopEventReason.IoFailure,
+                _ => DesktopEventReason.Other,
+            };
+        }
+
+        return exception switch
+        {
+            UnauthorizedAccessException or System.Security.SecurityException => DesktopEventReason.AccessDenied,
+            IOException => DesktopEventReason.IoFailure,
+            _ => DesktopEventReason.Other,
+        };
+    }
+
+    private static int? GetSystemErrorCode(Exception? exception)
+    {
+        if (exception is ShortcutFileOperationException fileException)
+        {
+            exception = fileException.InnerException;
+        }
+
+        while (exception?.InnerException is not null)
+        {
+            exception = exception.InnerException;
+        }
+
+        if (exception is System.ComponentModel.Win32Exception win32Exception)
+        {
+            return win32Exception.NativeErrorCode == 0 ? null : win32Exception.NativeErrorCode;
+        }
+
+        if (exception is IOException or System.Runtime.InteropServices.COMException)
+        {
+            return exception.HResult == 0 ? null : exception.HResult;
+        }
+
+        return null;
+    }
+
+    private DesktopActivityAction GetActivityAction(TrackedShortcut shortcut)
+    {
+        DesktopEvent? lastStarted = _state.Events.LastOrDefault(item =>
+            item.ShortcutId == shortcut.Id
+                && item.Kind == DesktopEventKind.ActionStarted
+                && item.Action is not null);
+        if (lastStarted?.Action is DesktopActivityAction action)
+        {
+            return action;
+        }
+
+        return shortcut.Operation switch
+        {
+            ShortcutOperation.Parking => DesktopActivityAction.Park,
+            ShortcutOperation.Restoring => DesktopActivityAction.Restore,
+            ShortcutOperation.Moving when shortcut.TargetRootKind == DesktopRootKind.Public =>
+                DesktopActivityAction.MoveToPublicDesktop,
+            ShortcutOperation.Moving => DesktopActivityAction.MoveToUserDesktop,
+            ShortcutOperation.Creating => DesktopActivityAction.CreateDesktopShortcut,
+            ShortcutOperation.Renaming => DesktopActivityAction.Rename,
+            ShortcutOperation.DeletingToRecycleBin or ShortcutOperation.DeletingPermanently =>
+                DesktopActivityAction.Delete,
+            ShortcutOperation.RemovingRecoveryDuplicate => DesktopActivityAction.RemoveRecoveryDuplicate,
+            _ => DesktopActivityAction.Park,
+        };
+    }
+
+    private void TrySavePreflightFailure(Guid shortcutId, DesktopActivityAction action, Exception failure)
+    {
+        TrackedShortcut? shortcut = _state.Shortcuts.FirstOrDefault(item => item.Id == shortcutId);
+        if (shortcut is not null)
+        {
+            TrySaveActivityFailure(_state, shortcut, action, failure);
+        }
+    }
+
+    private void TrySaveActivityFailure(
+        DesktopGuardState state,
+        TrackedShortcut shortcut,
+        DesktopActivityAction action,
+        Exception failure)
+    {
+        try
+        {
+            SaveWithActivity(
+                state,
+                shortcut,
+                DesktopEventKind.ActionFailed,
+                action,
+                DesktopEventOutcome.Failed,
+                GetActivityReason(failure),
+                failure);
+        }
+        catch (Exception)
+        {
+            // Keep the original file-operation failure visible if the history write also fails.
+        }
+    }
+
+    private bool CancelDesktopOperationAfterDestinationConflict(Guid shortcutId, Exception failure)
     {
         TrackedShortcut shortcut = FindShortcut(_state, shortcutId);
+        DesktopActivityAction action = GetActivityAction(shortcut);
         DesktopGuardState? canceled = shortcut.Operation switch
         {
             ShortcutOperation.Restoring => ShortcutStateTransitions.CancelRestore(_state, shortcutId),
@@ -1265,7 +1767,14 @@ internal sealed class DesktopGuardController
 
         try
         {
-            _stateStore.Save(canceled);
+            SaveWithActivity(
+                canceled,
+                shortcut,
+                DesktopEventKind.ActionFailed,
+                action,
+                DesktopEventOutcome.Failed,
+                GetActivityReason(failure),
+                failure);
         }
         catch
         {
@@ -1273,7 +1782,6 @@ internal sealed class DesktopGuardController
             throw;
         }
 
-        _state = canceled;
         _unresolvedOperationIds.TryRemove(shortcutId, out _);
         return true;
     }
