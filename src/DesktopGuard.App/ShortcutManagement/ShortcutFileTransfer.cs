@@ -338,7 +338,7 @@ internal static class ShortcutFileTransfer
     private static FileStream OpenVerifiedFile(string path, uint desiredAccess, out FileAttributes attributes)
     {
         SafeFileHandle handle = CreateFileW(
-            path,
+            ToExtendedLengthPath(path),
             desiredAccess,
             ShareRead,
             IntPtr.Zero,
@@ -378,6 +378,39 @@ internal static class ShortcutFileTransfer
             handle.Dispose();
             throw;
         }
+    }
+
+    internal static string ToExtendedLengthPath(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (!Path.IsPathFullyQualified(path)
+            || path.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(@"\\.\", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Only fully qualified file-system paths are supported.", nameof(path));
+        }
+
+        string fullPath = Path.GetFullPath(path);
+        if (fullPath.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase)
+            || fullPath.StartsWith(@"\\.\", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Device namespace paths are not supported.", nameof(path));
+        }
+
+        if (fullPath.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            return @"\\?\UNC\" + fullPath[2..];
+        }
+
+        if (fullPath.Length >= 3
+            && char.IsAsciiLetter(fullPath[0])
+            && fullPath[1] == ':'
+            && fullPath[2] == '\\')
+        {
+            return @"\\?\" + fullPath;
+        }
+
+        throw new ArgumentException("Only drive and UNC file-system paths are supported.", nameof(path));
     }
 
     private static void DeleteSourceByHandle(SafeFileHandle handle)

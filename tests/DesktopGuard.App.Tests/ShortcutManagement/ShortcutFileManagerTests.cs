@@ -11,6 +11,20 @@ namespace DesktopGuard.App.Tests.ShortcutManagement;
 public sealed class ShortcutFileManagerTests
 {
     [TestMethod]
+    public void ToExtendedLengthPath_UsesDriveAndUncPrefixesAndRejectsDevicePaths()
+    {
+        string drivePath = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "DesktopGuard", "Program.lnk"));
+        Assert.AreEqual(@"\\?\" + drivePath, ShortcutFileTransfer.ToExtendedLengthPath(drivePath));
+        Assert.AreEqual(
+            @"\\?\UNC\server\share\Desktop\Program.lnk",
+            ShortcutFileTransfer.ToExtendedLengthPath(@"\\server\share\Desktop\Program.lnk"));
+        Assert.ThrowsExactly<ArgumentException>(
+            () => ShortcutFileTransfer.ToExtendedLengthPath(@"\\.\PhysicalDrive0"));
+        Assert.ThrowsExactly<ArgumentException>(
+            () => ShortcutFileTransfer.ToExtendedLengthPath(@"\\?\C:\Desktop\Program.lnk"));
+    }
+
+    [TestMethod]
     public async Task ParkAndRestore_MovesOnlyTheShortcutAndPreservesItsContents()
     {
         using TemporaryDirectory temporaryDirectory = new();
@@ -57,6 +71,94 @@ public sealed class ShortcutFileManagerTests
         Assert.AreEqual(
             PendingOperationResolution.OperationMovedFile,
             manager.ResolveInterruptedOperation(restoring.Shortcuts.Single()));
+    }
+
+    [TestMethod]
+    public async Task Rename_SupportsDesktopPathLongerThanMaxPath()
+    {
+        using TemporaryDirectory temporaryDirectory = new();
+        string desktop = CreateLongDesktopDirectory(temporaryDirectory.Path);
+        string data = Path.Combine(temporaryDirectory.Path, "AppData");
+        string sourcePath = Path.Combine(desktop, "Program.lnk");
+        File.WriteAllText(sourcePath, "long-path shortcut bytes");
+        Assert.IsGreaterThan(260, sourcePath.Length);
+
+        TrackedShortcut shortcut = CreateShortcut(desktop, "Program.lnk");
+        DesktopGuardState renaming = ShortcutStateTransitions.BeginRename(
+            new DesktopGuardState { Shortcuts = [shortcut] },
+            shortcut.Id,
+            "Renamed.lnk");
+        ShortcutFileManager manager = CreateManager(desktop, data, new LocalShortcutActionExecutor());
+
+        await manager.RenameAsync(renaming.Shortcuts.Single(), CancellationToken.None);
+
+        string destinationPath = Path.Combine(desktop, "Renamed.lnk");
+        Assert.IsGreaterThan(260, destinationPath.Length);
+        Assert.IsFalse(File.Exists(sourcePath));
+        Assert.AreEqual("long-path shortcut bytes", File.ReadAllText(destinationPath));
+    }
+
+    [TestMethod]
+    public async Task Park_SupportsDesktopSourcePathLongerThanMaxPath()
+    {
+        using TemporaryDirectory temporaryDirectory = new();
+        string desktop = CreateLongDesktopDirectory(temporaryDirectory.Path);
+        string data = Path.Combine(temporaryDirectory.Path, "AppData");
+        string sourcePath = Path.Combine(desktop, "Program.lnk");
+        File.WriteAllText(sourcePath, "long-path shortcut bytes");
+        Assert.IsGreaterThan(260, sourcePath.Length);
+
+        TrackedShortcut shortcut = CreateShortcut(desktop, "Program.lnk");
+        DesktopGuardState parking = ShortcutStateTransitions.BeginParking(
+            new DesktopGuardState
+            {
+                Roots = [new DesktopRootCheckpoint(DesktopRootKind.User, desktop, true, [])],
+                Shortcuts = [shortcut],
+            },
+            shortcut.Id,
+            Guid.NewGuid());
+        ShortcutFileManager manager = CreateManager(desktop, data);
+
+        await manager.ParkAsync(parking.Shortcuts.Single(), CancellationToken.None);
+
+        string recoveryPath = manager.GetRecoveryFilePath(parking.Shortcuts.Single());
+        Assert.IsFalse(File.Exists(sourcePath));
+        Assert.AreEqual("long-path shortcut bytes", File.ReadAllText(recoveryPath));
+    }
+
+    [TestMethod]
+    public async Task Restore_SupportsDesktopDestinationPathLongerThanMaxPath()
+    {
+        using TemporaryDirectory temporaryDirectory = new();
+        string desktop = CreateLongDesktopDirectory(temporaryDirectory.Path);
+        string data = Path.Combine(temporaryDirectory.Path, "AppData");
+        TrackedShortcut shortcut = CreateShortcut(desktop, "Program.lnk");
+        DesktopGuardState parking = ShortcutStateTransitions.BeginParking(
+            new DesktopGuardState
+            {
+                Roots = [new DesktopRootCheckpoint(DesktopRootKind.User, desktop, true, [])],
+                Shortcuts = [shortcut],
+            },
+            shortcut.Id,
+            Guid.NewGuid());
+        DesktopGuardState parked = ShortcutStateTransitions.CompleteParking(parking, shortcut.Id);
+        TrackedShortcut parkedShortcut = parked.Shortcuts.Single();
+        string recoveryFolder = Path.Combine(
+            data,
+            "Recovery",
+            parkedShortcut.RecoveryFolderId!.Value.ToString("N"));
+        string recoveryPath = Path.Combine(recoveryFolder, parkedShortcut.Name);
+        Directory.CreateDirectory(recoveryFolder);
+        File.WriteAllText(recoveryPath, "long-path shortcut bytes");
+        string desktopPath = Path.Combine(desktop, parkedShortcut.Name);
+        Assert.IsGreaterThan(260, desktopPath.Length);
+        ShortcutFileManager manager = CreateManager(desktop, data);
+        DesktopGuardState restoring = ShortcutStateTransitions.BeginRestore(parked, shortcut.Id);
+
+        await manager.RestoreAsync(restoring.Shortcuts.Single(), CancellationToken.None);
+
+        Assert.AreEqual("long-path shortcut bytes", File.ReadAllText(desktopPath));
+        Assert.IsFalse(File.Exists(recoveryPath));
     }
 
     [TestMethod]
@@ -552,6 +654,18 @@ public sealed class ShortcutFileManagerTests
             new ShortcutMoveExecutor(new NoElevationBroker()),
             TimeSpan.Zero,
             actionExecutor: actionExecutor);
+    }
+
+    private static string CreateLongDesktopDirectory(string basePath)
+    {
+        string desktop = basePath;
+        while (Path.Combine(desktop, "Program.lnk").Length <= 260)
+        {
+            desktop = Path.Combine(desktop, "d" + new string('x', 79));
+            Directory.CreateDirectory(desktop);
+        }
+
+        return desktop;
     }
 
     private static ShortcutFileManager CreateManager(
