@@ -456,6 +456,12 @@ internal static class AppStrings
 
     public static string ShortcutNotificationBodyFormat => GetRequiredString(nameof(ShortcutNotificationBodyFormat));
 
+    public static string AutoParkingAccessDeniedNotificationTitle =>
+        GetRequiredString(nameof(AutoParkingAccessDeniedNotificationTitle));
+
+    public static string AutoParkingAccessDeniedNotificationBodyFormat =>
+        GetRequiredString(nameof(AutoParkingAccessDeniedNotificationBodyFormat));
+
     public static string UnknownShortcutName => GetRequiredString(nameof(UnknownShortcutName));
 
     public static string RootWatchFailedFormat => GetRequiredString(nameof(RootWatchFailedFormat));

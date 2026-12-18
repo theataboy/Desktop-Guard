@@ -60,6 +60,15 @@ internal sealed class WindowsNotificationService : IDisposable
             string.Format(AppStrings.ShortcutNotificationBodyFormat, SanitizeName(name)), shortcut?.Id);
     }
 
+    public void ShowAutoParkingAccessDenied(TrackedShortcut shortcut, string name)
+    {
+        ArgumentNullException.ThrowIfNull(shortcut);
+        ShowNotification(
+            AppStrings.AutoParkingAccessDeniedNotificationTitle,
+            string.Format(AppStrings.AutoParkingAccessDeniedNotificationBodyFormat, SanitizeName(name)),
+            shortcut.Id);
+    }
+
     public void ShowRecoveryDuplicatesRemoved(int count)
     {
         ShowNotification(AppStrings.RecoveryDuplicatesRemovedTitle, AppStrings.RecoveryDuplicatesRemovedFormat(count), null);

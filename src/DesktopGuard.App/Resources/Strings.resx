@@ -372,6 +372,12 @@
   <data name="ShortcutNotificationBodyFormat" xml:space="preserve">
     <value>{0} is ready for review. Click to open Desktop Guard.</value>
   </data>
+  <data name="AutoParkingAccessDeniedNotificationTitle" xml:space="preserve">
+    <value>Action needed to park shortcut</value>
+  </data>
+  <data name="AutoParkingAccessDeniedNotificationBodyFormat" xml:space="preserve">
+    <value>Windows denied automatic parking of {0}. Open Desktop Guard and choose Park to retry; approve the one-time Windows prompt if shown.</value>
+  </data>
   <data name="UnknownShortcutName" xml:space="preserve">
     <value>A desktop shortcut</value>
   </data>

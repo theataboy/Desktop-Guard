@@ -250,7 +250,7 @@ internal sealed class DesktopGuardController
     public async Task RefreshAsync(CancellationToken cancellationToken, bool showNotifications = true)
     {
         InventoryReconciliation? reconciliation = null;
-        List<TrackedShortcut> autoParkingFailures = [];
+        List<(TrackedShortcut Shortcut, DesktopEventReason Reason)> autoParkingFailures = [];
         int removedDuplicates = 0;
         await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -1291,12 +1291,12 @@ internal sealed class DesktopGuardController
         return true;
     }
 
-    private async Task<List<TrackedShortcut>> AutoParkDueShortcutsAsync(
+    private async Task<List<(TrackedShortcut Shortcut, DesktopEventReason Reason)>> AutoParkDueShortcutsAsync(
         IReadOnlyDictionary<string, ShortcutIdentityReadResult> identities,
         DateTimeOffset nowUtc,
         CancellationToken cancellationToken)
     {
-        List<TrackedShortcut> failedShortcuts = [];
+        List<(TrackedShortcut Shortcut, DesktopEventReason Reason)> failedShortcuts = [];
         DateTimeOffset dueBefore = nowUtc - TimeSpan.FromMinutes(_state.AutoParkDelayMinutes);
         foreach (TrackedShortcut scheduled in _state.Shortcuts
                      .Where(shortcut => shortcut.Status == ShortcutStatus.ScheduledForAutoParking
@@ -1383,7 +1383,7 @@ internal sealed class DesktopGuardController
                     if (pendingShortcut.Status == ShortcutStatus.Pending
                         && pendingShortcut.Operation == ShortcutOperation.None)
                     {
-                        failedShortcuts.Add(pendingShortcut);
+                        failedShortcuts.Add((pendingShortcut, GetActivityReason(exception)));
                     }
                 }
 
@@ -1457,12 +1457,25 @@ internal sealed class DesktopGuardController
 
     private async Task ShowNewItemNotificationsAsync(
         InventoryReconciliation reconciliation,
-        IReadOnlyList<TrackedShortcut> autoParkingFailures,
+        IReadOnlyList<(TrackedShortcut Shortcut, DesktopEventReason Reason)> autoParkingFailures,
         int removedDuplicates,
         CancellationToken cancellationToken)
     {
         // Windows may suppress notifications. The pending list and Public Desktop list remain authoritative.
         int shown = 0;
+        foreach (var failure in autoParkingFailures
+                     .Where(item => item.Reason == DesktopEventReason.AccessDenied))
+        {
+            if (shown++ >= MaximumNotificationsPerScan)
+            {
+                return;
+            }
+
+            TrackedShortcut shortcut = failure.Shortcut;
+            await RecordNotificationRequestedAsync(shortcut, cancellationToken).ConfigureAwait(false);
+            _notifications.ShowAutoParkingAccessDenied(shortcut, shortcut.Name);
+        }
+
         if (removedDuplicates > 0)
         {
             _notifications.ShowRecoveryDuplicatesRemoved(removedDuplicates);
@@ -1490,13 +1503,15 @@ internal sealed class DesktopGuardController
             _notifications.ShowNewShortcut(shortcut, shortcut.Name, isPublic: true);
         }
 
-        foreach (TrackedShortcut shortcut in autoParkingFailures)
+        foreach (var failure in autoParkingFailures
+                     .Where(item => item.Reason != DesktopEventReason.AccessDenied))
         {
             if (shown++ >= MaximumNotificationsPerScan)
             {
                 return;
             }
 
+            TrackedShortcut shortcut = failure.Shortcut;
             await RecordNotificationRequestedAsync(shortcut, cancellationToken).ConfigureAwait(false);
             _notifications.ShowNewShortcut(
                 shortcut,
